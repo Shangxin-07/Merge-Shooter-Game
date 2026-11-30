@@ -554,7 +554,8 @@ export class GameScene extends Phaser.Scene {
   private spawnWave() {
     const s = this.stage;
     const roll = Math.random();
-    const bruteChance = 0.1 + 0.05 * s;
+    // Capped so Darts never get crowded out (they used to vanish from stage 12 on).
+    const bruteChance = Math.min(0.3, 0.1 + 0.03 * s);
     if (roll < bruteChance) {
       this.spawnEnemy('brute', Phaser.Math.Between(80, GAME_WIDTH - 80), -50);
     } else if (roll < bruteChance + 0.3) {
