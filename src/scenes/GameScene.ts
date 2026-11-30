@@ -72,7 +72,9 @@ export class GameScene extends Phaser.Scene {
   private autoFire = true;
 
   // World
-  private pBullets!: Phaser.Physics.Arcade.Group;
+  /** Separate bullet pools per weapon so a flood of cannon fire can't starve missiles, lasers or drones. */
+  private pools!: Record<'main' | 'laser' | 'missile' | 'drone', Phaser.Physics.Arcade.Group>;
+  private pBullets!: Phaser.Physics.Arcade.Group[];
   private eBullets!: Phaser.Physics.Arcade.Group;
   private enemies!: Phaser.Physics.Arcade.Group;
   private powerups!: Phaser.Physics.Arcade.Group;
@@ -125,7 +127,13 @@ export class GameScene extends Phaser.Scene {
     this.physics.resume();
     this.createBackground();
 
-    this.pBullets = this.physics.add.group({ maxSize: 400 });
+    this.pools = {
+      main: this.physics.add.group({ maxSize: 500 }),
+      laser: this.physics.add.group({ maxSize: 150 }),
+      missile: this.physics.add.group({ maxSize: 150 }),
+      drone: this.physics.add.group({ maxSize: 200 }),
+    };
+    this.pBullets = Object.values(this.pools);
     this.eBullets = this.physics.add.group({ maxSize: 500 });
     this.enemies = this.physics.add.group();
     this.powerups = this.physics.add.group();
@@ -326,6 +334,8 @@ export class GameScene extends Phaser.Scene {
   }
 
   private moveSpeed() {
+    // The pod ignores the speed perk so you can still line up a steal.
+    if (this.hull.id === 'pod') return this.hull.speed;
     return this.hull.speed * (1 + soft(this.absorbs.weaver, PERKS.speed));
   }
 
@@ -387,9 +397,10 @@ export class GameScene extends Phaser.Scene {
     speed: number,
     dmg: number,
     tex = 'bullet',
-    opts: { pierce?: boolean; homing?: boolean; scale?: number } = {},
+    opts: { pierce?: boolean; homing?: boolean; scale?: number; pool?: 'drone' } = {},
   ) {
-    const b = this.pBullets.get(x, y, tex) as Img | null;
+    const pool = opts.pool ?? (tex === 'laser' ? 'laser' : tex === 'missile' ? 'missile' : 'main');
+    const b = this.pools[pool].get(x, y, tex) as Img | null;
     if (!b) return;
     b.setTexture(tex)
       .setActive(true)
@@ -500,7 +511,7 @@ export class GameScene extends Phaser.Scene {
     });
 
     if (this.drones.length && time >= this.droneNextFire) {
-      for (const d of this.drones) this.shoot(d.x, d.y - 8, 0, 900, 5);
+      for (const d of this.drones) this.shoot(d.x, d.y - 8, 0, 900, 5, 'bullet', { pool: 'drone' });
       this.droneNextFire = time + 320 * rapid;
     }
   }
@@ -1126,7 +1137,9 @@ export class GameScene extends Phaser.Scene {
     this.drones.forEach((d, i) => {
       const a = time / 500 + (i / n) * Math.PI * 2;
       const r = (70 + Math.floor(i / 6) * 26) * this.shipScale();
-      d.setPosition(this.player.x + Math.cos(a) * r, this.player.y + Math.sin(a) * r * 0.8);
+      // Keep the whole orbit on screen, even when you hug the bottom edge.
+      const cy = Math.min(this.player.y, GAME_HEIGHT - r * 0.8 - 16);
+      d.setPosition(this.player.x + Math.cos(a) * r, cy + Math.sin(a) * r * 0.8);
       d.setRotation(a);
     });
 
@@ -1141,7 +1154,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private updateProjectiles(dt: number) {
-    for (const o of this.pBullets.getChildren()) {
+    for (const o of this.pBullets.flatMap((g) => g.getChildren())) {
       const b = o as Img;
       if (!b.active) continue;
       if (b.getData('homing')) {
