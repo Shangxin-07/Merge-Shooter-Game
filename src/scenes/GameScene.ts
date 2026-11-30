@@ -21,7 +21,7 @@ type Phase = 'waves' | 'warning' | 'boss' | 'clear' | 'dead';
 const GRID_SPACING = 60;
 const SCROLL_SPEED = 140;
 const WAVE_DURATION_MS = 40000;
-const ARMOR_HP_PER_LEVEL = 60;
+const ARMOR_HP_PER_LEVEL = 30;
 
 class Enemy extends Phaser.Physics.Arcade.Image {
   hull!: HullDef;
@@ -154,7 +154,7 @@ export class GameScene extends Phaser.Scene {
     this.physics.add.overlap(this.eBullets, this.player, (a, b) => {
       const bullet = (a === this.player ? b : a) as Img;
       this.killBullet(bullet);
-      this.damagePlayer(10);
+      this.damagePlayer(10 + 2 * (this.stage - 1));
     });
     this.physics.add.overlap(this.player, this.enemies, (_p, e) => this.onTouchEnemy(e as Enemy));
     this.physics.add.overlap(this.player, this.powerups, (_p, u) => this.collectPowerUp(u as Img));
@@ -538,6 +538,10 @@ export class GameScene extends Phaser.Scene {
       if (e.stunned) {
         e.setAlpha(0.5 + 0.5 * Math.sin(time / 50));
         e.label?.setPosition(e.x, e.y - 40);
+        // Gentle tractor pull when you get close.
+        if (Phaser.Math.Distance.Between(e.x, e.y, this.player.x, this.player.y) < 150) {
+          this.physics.moveToObject(e, this.player, 220);
+        }
         if (time > e.stunnedUntil || e.y > GAME_HEIGHT + 60) this.destroyEnemy(e, false);
         continue;
       }
@@ -571,7 +575,8 @@ export class GameScene extends Phaser.Scene {
   }
 
   private onBulletHitEnemy(b: Img, e: Enemy) {
-    if (!b.active || !e.active) return;
+    // Stunned ships are untouchable by bullets so you can actually reach them.
+    if (!b.active || !e.active || e.stunned) return;
     if (b.getData('pierce')) {
       const hits = b.getData('hits') as Set<Phaser.GameObjects.GameObject>;
       if (hits.has(e)) return;
@@ -583,11 +588,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private damageEnemy(e: Enemy, dmg: number) {
-    if (e.stunned) {
-      // A stunned ship pops if you keep shooting it.
-      this.destroyEnemy(e, true);
-      return;
-    }
+    if (e.stunned) return;
     e.hp -= dmg;
     e.setTintFill(0xffffff);
     this.time.delayedCall(40, () => e.active && !e.stunned && e.clearTint());
@@ -595,14 +596,14 @@ export class GameScene extends Phaser.Scene {
 
     // When you're a pod, every kill leaves a ship you can steal.
     // In a ship, some still get stunned so you can absorb them for repairs.
-    const stunChance = this.hull.id === 'pod' ? 1 : 0.18;
+    const stunChance = this.hull.id === 'pod' ? 1 : 0.3;
     if (Math.random() < stunChance) this.stunEnemy(e);
     else this.destroyEnemy(e, true);
   }
 
   private stunEnemy(e: Enemy) {
     e.stunned = true;
-    e.stunnedUntil = this.time.now + 4500;
+    e.stunnedUntil = this.time.now + 5500;
     e.clearTint();
     e.setTint(0xffffff);
     e.setVelocity(0, 50);
@@ -636,7 +637,7 @@ export class GameScene extends Phaser.Scene {
       if (this.hull.id === 'pod') {
         this.steal(e);
       } else {
-        const heal = Math.round(this.maxHp * 0.25);
+        const heal = Math.round(this.maxHp * 0.15);
         this.hp = Math.min(this.maxHp, this.hp + heal);
         this.score += e.hull.score * this.stage;
         this.floatText(e.x, e.y, `ABSORBED +${heal}`, '#ff2bd6');
@@ -650,7 +651,7 @@ export class GameScene extends Phaser.Scene {
     const armor = this.armorLevels();
     const ramDmg = 25 + 40 * armor;
     this.damageEnemy(e, ramDmg);
-    this.damagePlayer(armor > 0 ? 10 : 20);
+    this.damagePlayer(armor > 0 ? 12 : 20);
   }
 
   private steal(e: Enemy) {
@@ -692,7 +693,7 @@ export class GameScene extends Phaser.Scene {
         const bullet = (a === this.boss ? b : a) as Img;
         this.onBulletHitBoss(bullet);
       }),
-      this.physics.add.overlap(this.player, this.boss, () => this.damagePlayer(25)),
+      this.physics.add.overlap(this.player, this.boss, () => this.damagePlayer(30)),
     ];
   }
 
@@ -816,7 +817,7 @@ export class GameScene extends Phaser.Scene {
         this.shieldUntil = now + 6000;
         break;
       case 'repair':
-        this.hp = Math.min(this.maxHp, this.hp + Math.round(this.maxHp * 0.4));
+        this.hp = Math.min(this.maxHp, this.hp + Math.round(this.maxHp * 0.3));
         break;
       case 'bomb':
         this.cameras.main.flash(250, 255, 138, 31);
@@ -878,7 +879,7 @@ export class GameScene extends Phaser.Scene {
     const now = this.time.now;
     if (this.phase === 'dead' || now < this.invulnUntil || now < this.shieldUntil) return;
     this.hp -= dmg;
-    this.invulnUntil = now + 450;
+    this.invulnUntil = now + (this.hull.id === 'pod' ? 450 : 250);
     this.cameras.main.shake(120, 0.006);
     this.player.setTintFill(0xff2b2b);
     this.time.delayedCall(80, () => this.player.clearTint());
