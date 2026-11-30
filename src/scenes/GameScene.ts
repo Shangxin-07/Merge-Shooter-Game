@@ -28,6 +28,8 @@ const ARMOR_HP_PER_LEVEL = 30;
 const DART_FIRE_MULT = 0.94; // fire interval multiplier per Dart
 const WEAVER_SPEED_PER_ABSORB = 0.06;
 const BRUTE_HP_PER_ABSORB = 10;
+const SCALE_PER_ABSORB = 0.05;
+const MAX_SHIP_SCALE = 3;
 
 class Enemy extends Phaser.Physics.Arcade.Image {
   hull!: HullDef;
@@ -312,6 +314,13 @@ export class GameScene extends Phaser.Scene {
     return (time < this.rapidUntil ? 0.5 : 1) * Math.pow(DART_FIRE_MULT, this.absorbs.dart);
   }
 
+  /** Every absorbed plane makes the ship a bit bigger (and easier to hit). */
+  private shipScale() {
+    if (this.hull.id === 'pod') return 1;
+    const n = this.absorbs.dart + this.absorbs.weaver + this.absorbs.brute;
+    return Math.min(MAX_SHIP_SCALE, 1 + SCALE_PER_ABSORB * n);
+  }
+
   private moveSpeed() {
     return this.hull.speed * (1 + WEAVER_SPEED_PER_ABSORB * this.absorbs.weaver);
   }
@@ -330,6 +339,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private refreshParts() {
+    this.player.setScale(this.shipScale());
     this.slots.forEach((s, i) => {
       this.partSprites[i]?.destroy();
       this.partSprites[i] = null;
@@ -337,7 +347,7 @@ export class GameScene extends Phaser.Scene {
       const img = this.add
         .image(0, 0, COMPONENTS[s.id].part)
         .setDepth(11)
-        .setScale(1 + 0.25 * Math.min(s.level - 1, 6));
+        .setScale((1 + 0.25 * Math.min(s.level - 1, 6)) * this.shipScale());
       this.partSprites[i] = img;
     });
 
@@ -357,8 +367,8 @@ export class GameScene extends Phaser.Scene {
     const cos = Math.cos(r);
     const sin = Math.sin(r);
     return {
-      x: this.player.x + off.x * cos - off.y * sin,
-      y: this.player.y + off.x * sin + off.y * cos,
+      x: this.player.x + (off.x * cos - off.y * sin) * this.shipScale(),
+      y: this.player.y + (off.x * sin + off.y * cos) * this.shipScale(),
     };
   }
 
@@ -421,7 +431,7 @@ export class GameScene extends Phaser.Scene {
     if (time - this.lastShot < this.hull.fireMs * this.fireMult(time)) return;
     this.lastShot = time;
     const { x, y } = this.player;
-    const top = y - this.player.height / 2;
+    const top = y - this.player.displayHeight / 2;
     const dmg = this.hull.dmg;
     switch (this.hull.pattern) {
       case 'single':
@@ -668,6 +678,7 @@ export class GameScene extends Phaser.Scene {
         const kind = e.hull.id as 'dart' | 'weaver' | 'brute';
         this.absorbs[kind] += 1;
         this.recalcMaxHp();
+        this.refreshParts();
         const heal = Math.round(this.maxHp * 0.15);
         this.hp = Math.min(this.maxHp, this.hp + heal);
         this.score += e.hull.score * this.stage;
@@ -1109,7 +1120,7 @@ export class GameScene extends Phaser.Scene {
     const n = this.drones.length;
     this.drones.forEach((d, i) => {
       const a = time / 500 + (i / n) * Math.PI * 2;
-      const r = 70 + Math.floor(i / 6) * 26;
+      const r = (70 + Math.floor(i / 6) * 26) * this.shipScale();
       d.setPosition(this.player.x + Math.cos(a) * r, this.player.y + Math.sin(a) * r * 0.8);
       d.setRotation(a);
     });
