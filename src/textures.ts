@@ -197,6 +197,108 @@ export function makeTextures(scene: Phaser.Scene) {
     );
   });
 
+  // Hive Queen: a cluster of seven honeycomb cells with mandibles.
+  neon(scene, 'boss_hive', 220, 190, NEON.orange, (g) => {
+    const cell = (cx: number, cy: number, r: number) =>
+      g.strokePoints(
+        Array.from({ length: 6 }, (_, i) => ({
+          x: cx + r * Math.cos((Math.PI / 3) * i + Math.PI / 6),
+          y: cy + r * Math.sin((Math.PI / 3) * i + Math.PI / 6),
+        })),
+        true,
+      );
+    const r = 26;
+    const cx = 110;
+    const cy = 85;
+    cell(cx, cy, r);
+    for (let i = 0; i < 6; i++) {
+      const a = (Math.PI / 3) * i;
+      cell(cx + Math.cos(a) * r * 1.75, cy + Math.sin(a) * r * 1.75, r);
+    }
+    for (const s of [-1, 1]) {
+      g.strokePoints(
+        [
+          { x: cx + s * 20, y: cy + 70 },
+          { x: cx + s * 34, y: cy + 98 },
+          { x: cx + s * 8, y: cy + 88 },
+        ],
+        false,
+      );
+    }
+  });
+
+  // Serpent: arrow head with jaws, and spiky ring segments.
+  neon(scene, 'boss_serpent_head', 90, 90, NEON.lime, (g) => {
+    g.strokePoints(
+      [
+        { x: 45, y: 6 },
+        { x: 80, y: 30 },
+        { x: 70, y: 62 },
+        { x: 56, y: 84 },
+        { x: 45, y: 66 },
+        { x: 34, y: 84 },
+        { x: 20, y: 62 },
+        { x: 10, y: 30 },
+      ],
+      true,
+    );
+    g.strokeCircle(30, 34, 6);
+    g.strokeCircle(60, 34, 6);
+  });
+  neon(scene, 'boss_serpent_seg', 56, 56, NEON.lime, (g) => {
+    g.strokeCircle(28, 28, 16);
+    for (let i = 0; i < 6; i++) {
+      const a = (Math.PI / 3) * i;
+      g.lineBetween(28 + Math.cos(a) * 16, 28 + Math.sin(a) * 16, 28 + Math.cos(a) * 25, 28 + Math.sin(a) * 25);
+    }
+  });
+
+  // Twin Prisms: nested triangles.
+  neon(scene, 'boss_prism', 120, 110, NEON.cyan, (g) => {
+    const tri = (r: number) =>
+      g.strokePoints(
+        Array.from({ length: 3 }, (_, i) => ({
+          x: 60 + r * Math.cos((Math.PI * 2 * i) / 3 + Math.PI / 2),
+          y: 62 + r * Math.sin((Math.PI * 2 * i) / 3 + Math.PI / 2),
+        })),
+        true,
+      );
+    tri(52);
+    tri(30);
+    tri(-14);
+  });
+
+  // The Maw: a wide jaw full of teeth.
+  neon(scene, 'boss_maw', 380, 170, NEON.magenta, (g) => {
+    const top: { x: number; y: number }[] = [];
+    for (let i = 0; i <= 20; i++) {
+      const t = i / 20;
+      top.push({ x: 10 + t * 360, y: 20 + Math.sin(t * Math.PI) * 30 });
+    }
+    const bottom: { x: number; y: number }[] = [];
+    for (let i = 20; i >= 0; i--) {
+      const t = i / 20;
+      bottom.push({ x: 10 + t * 360, y: 60 + Math.sin(t * Math.PI) * 95 });
+    }
+    g.strokePoints([...top, ...bottom], true);
+    // teeth
+    for (let i = 1; i < 12; i++) {
+      const t = i / 12;
+      const x = 10 + t * 360;
+      const yTop = 60 + Math.sin(t * Math.PI) * 95;
+      g.strokePoints(
+        [
+          { x: x - 9, y: yTop - 2 },
+          { x, y: yTop + 18 },
+          { x: x + 9, y: yTop - 2 },
+        ],
+        false,
+      );
+    }
+    g.strokeCircle(120, 46, 8);
+    g.strokeCircle(260, 46, 8);
+  });
+
   // --- Projectiles ---------------------------------------------------------
   glowBar(scene, 'bullet', 8, 22, NEON.yellow);
   glowBar(scene, 'laser', 6, 40, NEON.cyan);

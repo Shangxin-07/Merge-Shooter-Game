@@ -9,7 +9,7 @@ A top-down vertical scrolling shooter where you steal an enemy fighter and bolt 
 - Move with arrow keys or WASD. Firing is automatic (press F to toggle; hold space when it's off).
 - You start as a tiny **pilot pod**. Shoot an enemy and it gets stunned: fly into it to **steal** it.
 - Small enemies sometimes drop power-ups: **R** rapid fire, **S** spread shot, **O** shield, **B** bomb, **+** repair.
-- After 40 seconds a **boss** shows up. Kill it and it drops 1 to 3 parts.
+- After 40 seconds a **boss** shows up. There are five, in rotation: The Warden, Hive Queen, Serpent, Twin Prisms and The Maw. After the full rotation they come back as meaner "Mk" versions. Each drops 1 to 3 parts.
 - Grab a part and the game pauses for the **merge**: pick a slot on your ship. The same part on the same slot fuses into a higher level.
 - In a ship, ram stunned enemies to **absorb** them: a small repair plus a permanent boost that stacks forever. Dart = fire rate, Weaver = move speed, Brute = max hull.
 - After each boss you get a **refit**: pick up parts and move them between slots. Drop a part on the same kind to fuse them.

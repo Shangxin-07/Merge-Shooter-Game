@@ -33,6 +33,16 @@ const PERKS = {
   hull: { max: 300, rate: 25 }, // up to +300 max hull
   size: { max: 1.5, rate: 40 }, // up to 2.5x ship size
 };
+type BossKind = 'warden' | 'hive' | 'serpent' | 'twins' | 'maw';
+const BOSS_ORDER: BossKind[] = ['warden', 'hive', 'serpent', 'twins', 'maw'];
+const BOSSES: Record<BossKind, { name: string; taunt: string; hpMult: number; attackMs: number; homeY: number }> = {
+  warden: { name: 'THE WARDEN', taunt: 'Hexes and spirals.', hpMult: 1, attackMs: 2300, homeY: 190 },
+  hive: { name: 'HIVE QUEEN', taunt: 'She brought friends. Steal them.', hpMult: 1.1, attackMs: 2400, homeY: 170 },
+  serpent: { name: 'SERPENT', taunt: 'Every segment bites.', hpMult: 1.25, attackMs: 2100, homeY: 260 },
+  twins: { name: 'TWIN PRISMS', taunt: 'Two of them. One health bar.', hpMult: 1.2, attackMs: 2200, homeY: 240 },
+  maw: { name: 'THE MAW', taunt: "Don't get eaten.", hpMult: 1.3, attackMs: 2600, homeY: 175 },
+};
+const SERPENT_GAP = 7; // frames of trail between segments
 const soft = (n: number, p: { max: number; rate: number }) => p.max * (1 - Math.exp(-n / p.rate));
 
 class Enemy extends Phaser.Physics.Arcade.Image {
@@ -85,7 +95,14 @@ export class GameScene extends Phaser.Scene {
   private bossNextAttack = 0;
   private bossAttackIdx = 0;
   private bossActive = false;
-  private bossColliders: Phaser.Physics.Arcade.Collider[] = [];
+  private bossGroup!: Phaser.Physics.Arcade.Group;
+  private bossParts: Img[] = [];
+  private bossKind: BossKind = 'warden';
+  private bossCenter = { x: 0, y: 0 };
+  private bossT0 = 0;
+  private serpentTrail: { x: number; y: number }[] = [];
+  private mawPullUntil = 0;
+  private eggCounter = 0;
   private sparks!: Phaser.GameObjects.Particles.ParticleEmitter;
 
   // Flow
@@ -111,6 +128,7 @@ export class GameScene extends Phaser.Scene {
   private hudStage!: Phaser.GameObjects.Text;
   private hudBuffs!: Phaser.GameObjects.Text;
   private hudPerks!: Phaser.GameObjects.Text;
+  private hudBoss!: Phaser.GameObjects.Text;
   private hudFire!: Phaser.GameObjects.Text;
 
   constructor() {
@@ -138,6 +156,7 @@ export class GameScene extends Phaser.Scene {
     this.enemies = this.physics.add.group();
     this.powerups = this.physics.add.group();
     this.pickups = this.physics.add.group();
+    this.bossGroup = this.physics.add.group();
 
     this.player = this.physics.add.image(GAME_WIDTH / 2, GAME_HEIGHT - 160, 'pod');
     this.player.setCollideWorldBounds(true).setDepth(10);
@@ -183,6 +202,10 @@ export class GameScene extends Phaser.Scene {
     this.physics.add.overlap(this.player, this.enemies, (_p, e) => this.onTouchEnemy(e as Enemy));
     this.physics.add.overlap(this.player, this.powerups, (_p, u) => this.collectPowerUp(u as Img));
     this.physics.add.overlap(this.player, this.pickups, (_p, k) => this.collectPickup(k as Img));
+    this.physics.add.overlap(this.pBullets, this.bossGroup, (b, part) => this.onBulletHitBoss(b as Img, part as Img));
+    this.physics.add.overlap(this.player, this.bossGroup, () => {
+      if (this.bossActive) this.damagePlayer(30);
+    });
 
     const kb = this.input.keyboard!;
     this.cursors = kb.createCursorKeys();
@@ -211,7 +234,9 @@ export class GameScene extends Phaser.Scene {
     this.drones = [];
     this.stars = [];
     this.boss = null;
+    this.bossParts = [];
     this.bossActive = false;
+    this.mawPullUntil = 0;
     this.phase = 'waves';
     this.stage = 1;
     this.stageTime = 0;
@@ -251,6 +276,10 @@ export class GameScene extends Phaser.Scene {
       .setOrigin(1, 0)
       .setDepth(100);
     this.hudBuffs = this.add.text(12, 56, '', { ...mono, fontSize: '14px', color: '#7dff3a' }).setDepth(100);
+    this.hudBoss = this.add
+      .text(GAME_WIDTH / 2, 98, '', { ...mono, fontSize: '13px', color: '#ff2bd6' })
+      .setOrigin(0.5, 0)
+      .setDepth(100);
     this.hudPerks = this.add
       .text(GAME_WIDTH - 12, 58, '', { ...mono, fontSize: '12px', color: '#ff2bd6', align: 'right' })
       .setOrigin(1, 0)
@@ -420,16 +449,18 @@ export class GameScene extends Phaser.Scene {
     b.setData('hits', new Set<Phaser.GameObjects.GameObject>());
   }
 
-  private enemyShoot(x: number, y: number, angle: number, speed: number, big = false) {
+  private enemyShoot(x: number, y: number, angle: number, speed: number, big = false): Img | null {
     const tex = big ? 'ebullet_big' : 'ebullet';
     const b = this.eBullets.get(x, y, tex) as Img | null;
-    if (!b) return;
-    b.setTexture(tex).setActive(true).setVisible(true).setDepth(9).setBlendMode(Phaser.BlendModes.ADD);
+    if (!b) return null;
+    b.setTexture(tex).setActive(true).setVisible(true).setDepth(9).setScale(1).setBlendMode(Phaser.BlendModes.ADD);
+    b.setData('egg', 0);
     b.body!.enable = true;
     b.body!.reset(x, y);
     b.setCircle(big ? 7 : 4, b.width / 2 - (big ? 7 : 4), b.height / 2 - (big ? 7 : 4));
     // angle measured from straight down
     b.setVelocity(Math.sin(angle) * speed, Math.cos(angle) * speed);
+    return b;
   }
 
   private angleToPlayer(x: number, y: number) {
@@ -529,8 +560,13 @@ export class GameScene extends Phaser.Scene {
       }
     }
     if (this.boss && this.bossActive) {
-      const d = Phaser.Math.Distance.Squared(x, y, this.boss.x, this.boss.y);
-      if (d < bestD) best = this.boss;
+      for (const p of this.bossParts) {
+        const d = Phaser.Math.Distance.Squared(x, y, p.x, p.y);
+        if (d < bestD) {
+          bestD = d;
+          best = p;
+        }
+      }
     }
     return best;
   }
@@ -726,19 +762,70 @@ export class GameScene extends Phaser.Scene {
   }
 
   // ---------------------------------------------------------------------------
-  // Boss
+  // Bosses
   // ---------------------------------------------------------------------------
+  // Each boss is a set of damageable parts sharing one health bar. `boss` is
+  // the core part (used for the HP bar, drops and targeting). Bosses rotate
+  // by stage, and every full rotation comes back as a meaner "Mk" version.
+
+  private bossCycle() {
+    return Math.floor((this.stage - 1) / BOSS_ORDER.length);
+  }
+
+  /** How many extra bullets/how much faster: grows each time the boss rotation repeats. */
+  private bossDensity() {
+    return 1 + 0.35 * this.bossCycle();
+  }
+
+  private addBossPart(tex: string, bodyW: number, bodyH: number) {
+    const p = this.physics.add.image(this.bossCenter.x, this.bossCenter.y, tex).setDepth(7);
+    this.bossGroup.add(p);
+    p.setBodySize(bodyW, bodyH);
+    p.setImmovable(true);
+    this.bossParts.push(p);
+    return p;
+  }
 
   private spawnBoss() {
-    this.boss = this.physics.add.image(GAME_WIDTH / 2, -120, 'boss').setDepth(7);
-    this.boss.setTint(Phaser.Display.Color.HSVToRGB(((this.stage - 1) * 0.17) % 1, 0.6, 1).color);
-    this.boss.setBodySize(150, 120);
-    this.bossMaxHp = this.bossHp = 1400 * (1 + 0.7 * (this.stage - 1));
-    this.bossActive = false;
+    const kind = BOSS_ORDER[(this.stage - 1) % BOSS_ORDER.length];
+    const def = BOSSES[kind];
+    this.bossKind = kind;
+    this.bossParts = [];
+    this.bossCenter = { x: GAME_WIDTH / 2, y: -160 };
+    this.bossT0 = this.time.now;
     this.bossAttackIdx = 0;
+    this.bossActive = false;
+    this.mawPullUntil = 0;
+    this.bossMaxHp = this.bossHp = 1400 * (1 + 0.7 * (this.stage - 1)) * def.hpMult;
+
+    switch (kind) {
+      case 'warden':
+        this.boss = this.addBossPart('boss', 150, 120);
+        break;
+      case 'hive':
+        this.boss = this.addBossPart('boss_hive', 170, 150);
+        break;
+      case 'serpent': {
+        this.boss = this.addBossPart('boss_serpent_head', 60, 60);
+        const segs = 12 + 2 * this.bossCycle();
+        for (let i = 0; i < segs; i++) this.addBossPart('boss_serpent_seg', 36, 36).setScale(1 - i * 0.025);
+        this.serpentTrail = Array.from({ length: (segs + 1) * SERPENT_GAP }, () => ({ ...this.bossCenter }));
+        break;
+      }
+      case 'twins':
+        this.boss = this.addBossPart('boss_prism', 80, 70);
+        this.addBossPart('boss_prism', 80, 70).setFlipY(true);
+        break;
+      case 'maw':
+        this.boss = this.addBossPart('boss_maw', 320, 110);
+        break;
+    }
+    const tint = this.bossCycle() > 0 ? Phaser.Display.Color.HSVToRGB((this.bossCycle() * 0.23) % 1, 0.5, 1).color : 0xffffff;
+    for (const p of this.bossParts) p.setTint(tint);
+
     this.tweens.add({
-      targets: this.boss,
-      y: 190,
+      targets: this.bossCenter,
+      y: def.homeY,
       duration: 2200,
       ease: 'Cubic.easeOut',
       onComplete: () => {
@@ -746,22 +833,20 @@ export class GameScene extends Phaser.Scene {
         this.bossNextAttack = this.time.now + 600;
       },
     });
-
-    this.bossColliders = [
-      this.physics.add.overlap(this.pBullets, this.boss, (a, b) => {
-        const bullet = (a === this.boss ? b : a) as Img;
-        this.onBulletHitBoss(bullet);
-      }),
-      this.physics.add.overlap(this.player, this.boss, () => this.damagePlayer(30)),
-    ];
+    this.moveBoss(this.time.now);
   }
 
-  private onBulletHitBoss(b: Img) {
-    if (!b.active || !this.boss || !this.bossActive) return;
+  private bossName() {
+    const mk = this.bossCycle();
+    return BOSSES[this.bossKind].name + (mk > 0 ? ` MK ${mk + 1}` : '');
+  }
+
+  private onBulletHitBoss(b: Img, part: Img) {
+    if (!b.active || !part.active || !this.boss || !this.bossActive) return;
     if (b.getData('pierce')) {
       const hits = b.getData('hits') as Set<Phaser.GameObjects.GameObject>;
-      if (hits.has(this.boss)) return;
-      hits.add(this.boss);
+      if (hits.has(part)) return;
+      hits.add(part);
     } else {
       this.killBullet(b);
     }
@@ -771,65 +856,283 @@ export class GameScene extends Phaser.Scene {
   private damageBoss(dmg: number) {
     if (!this.boss) return;
     this.bossHp -= dmg;
-    this.boss.setAlpha(0.7);
-    this.time.delayedCall(30, () => this.boss?.setAlpha(1));
+    for (const p of this.bossParts) p.setAlpha(0.7);
+    this.time.delayedCall(30, () => {
+      for (const p of this.bossParts) if (p.active) p.setAlpha(1);
+    });
     if (this.bossHp <= 0) this.killBoss();
   }
 
+  /** Positions every part for the current boss. Runs during the entrance too. */
+  private moveBoss(time: number) {
+    const t = (time - this.bossT0) / 1000;
+    const c = this.bossCenter;
+    const enraged = this.bossHp < this.bossMaxHp / 2;
+    const parts = this.bossParts;
+    switch (this.bossKind) {
+      case 'warden': {
+        const b = parts[0];
+        b.setPosition(c.x + (this.bossActive ? Math.sin(time / 1300) * 150 : 0), c.y);
+        b.rotation = Math.sin(time / 900) * 0.05;
+        break;
+      }
+      case 'hive': {
+        const b = parts[0];
+        b.setPosition(c.x + Math.sin(t * 0.6) * 90, c.y + Math.sin(t * 1.3) * 18);
+        b.setScale(1 + Math.sin(t * 4) * 0.03);
+        break;
+      }
+      case 'serpent': {
+        const speed = enraged ? 1.5 : 1;
+        const hx = this.bossActive ? c.x + Math.sin(t * 0.9 * speed) * 200 : c.x;
+        const hy = this.bossActive ? c.y + Math.sin(t * 1.7 * speed) * 130 : c.y;
+        const head = parts[0];
+        const prev = this.serpentTrail[0];
+        head.setPosition(hx, hy);
+        head.rotation = Math.atan2(hx - prev.x, -(hy - prev.y)) + Math.PI;
+        this.serpentTrail.unshift({ x: hx, y: hy });
+        this.serpentTrail.length = parts.length * SERPENT_GAP;
+        for (let i = 1; i < parts.length; i++) {
+          const p = this.serpentTrail[Math.min(i * SERPENT_GAP, this.serpentTrail.length - 1)];
+          if (p) parts[i].setPosition(p.x, p.y).setRotation(t * 2 + i);
+        }
+        break;
+      }
+      case 'twins': {
+        const spin = (enraged ? 1.6 : 1) * (1 + 0.2 * this.bossCycle());
+        const r = 130 + (enraged ? Math.sin(t * 3) * 40 : 0);
+        const a = t * 0.9 * spin;
+        parts[0]?.setPosition(c.x + Math.cos(a) * r, c.y + Math.sin(a) * r * 0.55).setRotation(a);
+        parts[1]?.setPosition(c.x - Math.cos(a) * r, c.y - Math.sin(a) * r * 0.55).setRotation(-a);
+        break;
+      }
+      case 'maw': {
+        const b = parts[0];
+        const inhaling = time < this.mawPullUntil;
+        b.setPosition(c.x + (this.bossActive ? Math.sin(time / 2200) * 70 : 0), c.y);
+        b.setScale(inhaling ? 1.08 + Math.sin(time / 40) * 0.03 : 1, inhaling ? 1.15 : 1);
+        if (inhaling && Math.random() < 0.6) {
+          // Debris being sucked in
+          this.sparks.emitParticleAt(Phaser.Math.Between(0, GAME_WIDTH), Phaser.Math.Between(b.y + 120, GAME_HEIGHT), 1);
+        }
+        break;
+      }
+    }
+  }
+
   private updateBoss(time: number) {
-    const b = this.boss;
-    if (!b || !this.bossActive) return;
-    b.x = GAME_WIDTH / 2 + Math.sin(time / 1300) * 150;
-    b.rotation = Math.sin(time / 900) * 0.05;
+    if (!this.boss) return;
+    this.moveBoss(time);
+    if (!this.bossActive || time < this.bossNextAttack) return;
 
     const enraged = this.bossHp < this.bossMaxHp / 2;
-    if (time < this.bossNextAttack) return;
-    const speed = 200 + 20 * this.stage;
     const pattern = this.bossAttackIdx++ % 3;
-    if (pattern === 0) {
-      // Radial burst
-      const n = 18 + 2 * this.stage;
-      const off = Math.random();
-      for (let i = 0; i < n; i++) this.enemyShoot(b.x, b.y, off + (i / n) * Math.PI * 2, speed);
-    } else if (pattern === 1) {
-      // Three aimed volleys of big shots
-      for (let v = 0; v < 3; v++) {
-        this.time.delayedCall(v * 220, () => {
-          if (!this.boss) return;
-          const a = this.angleToPlayer(this.boss.x, this.boss.y + 60);
-          for (const d of [-0.15, 0, 0.15]) this.enemyShoot(this.boss.x, this.boss.y + 60, a + d, speed + 60, true);
-        });
+    const speed = 200 + 20 * Math.min(this.stage, 15);
+    const dens = this.bossDensity();
+    const alive = () => !!this.boss && this.bossActive;
+    const b = this.boss;
+
+    switch (this.bossKind) {
+      case 'warden':
+        if (pattern === 0) {
+          const n = Math.round((18 + 2 * this.stage) * dens);
+          const off = Math.random();
+          for (let i = 0; i < n; i++) this.enemyShoot(b.x, b.y, off + (i / n) * Math.PI * 2, speed);
+        } else if (pattern === 1) {
+          for (let v = 0; v < 3; v++) {
+            this.time.delayedCall(v * 220, () => {
+              if (!alive()) return;
+              const a = this.angleToPlayer(b.x, b.y + 60);
+              for (const d of [-0.15, 0, 0.15]) this.enemyShoot(b.x, b.y + 60, a + d, speed + 60, true);
+            });
+          }
+        } else {
+          const shots = Math.round(36 * dens);
+          for (let i = 0; i < shots; i++) {
+            this.time.delayedCall(i * 40, () => {
+              if (!alive()) return;
+              const a = (i / shots) * Math.PI * 4;
+              this.enemyShoot(b.x - 60, b.y + 20, a, speed * 0.9);
+              this.enemyShoot(b.x + 60, b.y + 20, -a, speed * 0.9);
+            });
+          }
+        }
+        if (enraged && Math.random() < 0.5) {
+          this.spawnEnemy('dart', b.x - 70, b.y + 40);
+          this.spawnEnemy('dart', b.x + 70, b.y + 40);
+        }
+        break;
+
+      case 'hive':
+        if (pattern === 0) {
+          // Swarm: a burst of Darts pours out of the hive.
+          const n = Math.round((enraged ? 7 : 4) * dens);
+          for (let i = 0; i < n; i++) {
+            this.time.delayedCall(i * 120, () => {
+              if (!alive()) return;
+              this.spawnEnemy('dart', b.x + Phaser.Math.Between(-80, 80), b.y + 60);
+            });
+          }
+          this.floatText(b.x, b.y + 110, 'SWARM!', '#ff8a1f', 18);
+        } else if (pattern === 1) {
+          // Honeycomb wall with one gap to squeeze through.
+          const rows = enraged ? 3 : 2;
+          for (let r = 0; r < rows; r++) {
+            this.time.delayedCall(r * 450, () => {
+              if (!alive()) return;
+              const gap = Phaser.Math.Between(2, 11);
+              for (let i = 0; i < 15; i++) {
+                if (Math.abs(i - gap) <= 1) continue;
+                this.enemyShoot(18 + i * 36, b.y + 70, 0, 150 + 10 * this.stage);
+              }
+            });
+          }
+        } else {
+          // Eggs that hatch into bullet bursts.
+          const n = Math.round((enraged ? 5 : 3) * dens);
+          const base = this.angleToPlayer(b.x, b.y);
+          for (let i = 0; i < n; i++) {
+            const egg = this.enemyShoot(b.x, b.y + 70, base + (i - (n - 1) / 2) * 0.35, 170, true);
+            if (!egg) continue;
+            const id = ++this.eggCounter;
+            egg.setData('egg', id).setScale(1.6);
+            this.time.delayedCall(900 + i * 80, () => {
+              if (!egg.active || egg.getData('egg') !== id) return;
+              const { x, y } = egg;
+              this.killBullet(egg);
+              this.sparks.explode(8, x, y);
+              const shards = Math.round(10 * dens);
+              for (let k = 0; k < shards; k++) this.enemyShoot(x, y, (k / shards) * Math.PI * 2, speed * 0.8);
+            });
+          }
+        }
+        break;
+
+      case 'serpent': {
+        const parts = this.bossParts;
+        if (pattern === 0) {
+          // Ripple: each segment fires at you in turn, head to tail.
+          parts.forEach((p, i) => {
+            this.time.delayedCall(i * 70, () => {
+              if (!alive() || !p.active) return;
+              this.enemyShoot(p.x, p.y, this.angleToPlayer(p.x, p.y), speed);
+            });
+          });
+        } else if (pattern === 1) {
+          // Fang fan from the head, three times.
+          for (let v = 0; v < 3; v++) {
+            this.time.delayedCall(v * 260, () => {
+              if (!alive()) return;
+              const a = this.angleToPlayer(b.x, b.y);
+              const n = Math.round(7 * dens);
+              for (let i = 0; i < n; i++) this.enemyShoot(b.x, b.y, a + (i - (n - 1) / 2) * 0.13, speed + 40);
+            });
+          }
+        } else {
+          // Shed scales: every segment sprays sideways.
+          for (const p of parts.slice(1)) {
+            const r = p.rotation;
+            this.enemyShoot(p.x, p.y, r + Math.PI / 2, speed * 0.7);
+            this.enemyShoot(p.x, p.y, r - Math.PI / 2, speed * 0.7);
+            if (enraged) this.enemyShoot(p.x, p.y, r, speed * 0.7);
+          }
+        }
+        break;
       }
-    } else {
-      // Spiral
-      const shots = 36;
-      for (let i = 0; i < shots; i++) {
-        this.time.delayedCall(i * 40, () => {
-          if (!this.boss) return;
-          const a = (i / shots) * Math.PI * 4;
-          this.enemyShoot(this.boss.x - 60, this.boss.y + 20, a, speed * 0.9);
-          this.enemyShoot(this.boss.x + 60, this.boss.y + 20, -a, speed * 0.9);
-        });
+
+      case 'twins': {
+        const [p1, p2] = this.bossParts;
+        if (pattern === 0) {
+          // Crossfire: both stream at you from different angles.
+          const n = Math.round(10 * dens);
+          for (let i = 0; i < n; i++) {
+            this.time.delayedCall(i * 90, () => {
+              if (!alive()) return;
+              for (const p of [p1, p2]) this.enemyShoot(p.x, p.y, this.angleToPlayer(p.x, p.y), speed + 80);
+            });
+          }
+        } else if (pattern === 1) {
+          // Sweeping beams: dense lines along each prism's spin.
+          const n = Math.round(28 * dens);
+          for (let i = 0; i < n; i++) {
+            this.time.delayedCall(i * 45, () => {
+              if (!alive()) return;
+              this.enemyShoot(p1.x, p1.y, p1.rotation * 2, speed);
+              this.enemyShoot(p2.x, p2.y, p2.rotation * 2 + Math.PI, speed);
+            });
+          }
+        } else {
+          // Mirror rings, offset so the gaps don't line up.
+          const n = Math.round((enraged ? 16 : 12) * dens);
+          for (let i = 0; i < n; i++) {
+            this.enemyShoot(p1.x, p1.y, (i / n) * Math.PI * 2, speed * 0.85, i % 3 === 0);
+            this.enemyShoot(p2.x, p2.y, ((i + 0.5) / n) * Math.PI * 2, speed * 0.85, i % 3 === 0);
+          }
+        }
+        break;
       }
+
+      case 'maw':
+        if (pattern === 0) {
+          // Inhale, then CHOMP.
+          const dur = enraged ? 3000 : 2400;
+          this.mawPullUntil = this.time.now + dur;
+          this.floatText(b.x, b.y + 140, 'INHALE!', '#ff2bd6', 26);
+          this.cameras.main.shake(dur, 0.003);
+          this.time.delayedCall(dur, () => {
+            if (!alive()) return;
+            const n = Math.round(20 * dens);
+            for (let i = 0; i < n; i++) {
+              this.enemyShoot(b.x + Phaser.Math.Between(-120, 120), b.y + 60, Phaser.Math.FloatBetween(-0.7, 0.7), speed * Phaser.Math.FloatBetween(0.8, 1.3), true);
+            }
+            this.cameras.main.shake(250, 0.012);
+          });
+        } else if (pattern === 1) {
+          // Teeth rain across the whole screen.
+          const rows = Math.round(3 * dens);
+          for (let r = 0; r < rows; r++) {
+            this.time.delayedCall(r * 380, () => {
+              if (!alive()) return;
+              const off = (r % 2) * 22;
+              for (let x = 10 + off; x < GAME_WIDTH; x += 44) this.enemyShoot(x, b.y + 60, 0, 190 + 10 * this.stage);
+            });
+          }
+        } else {
+          // Tongue lash: a fast wiggling stream at you.
+          const n = Math.round(18 * dens);
+          for (let i = 0; i < n; i++) {
+            this.time.delayedCall(i * 50, () => {
+              if (!alive()) return;
+              const a = this.angleToPlayer(b.x, b.y + 70) + Math.sin(i / 2) * 0.25;
+              this.enemyShoot(b.x, b.y + 70, a, speed + 120);
+            });
+          }
+        }
+        break;
     }
-    if (enraged && Math.random() < 0.5) {
-      this.spawnEnemy('dart', b.x - 70, b.y + 40);
-      this.spawnEnemy('dart', b.x + 70, b.y + 40);
-    }
-    this.bossNextAttack = time + (enraged ? 1500 : 2300);
+
+    const interval = BOSSES[this.bossKind].attackMs * Math.pow(0.88, this.bossCycle());
+    this.bossNextAttack = this.time.now + (enraged ? interval * 0.65 : interval);
   }
 
   private killBoss() {
-    const b = this.boss!;
-    const { x, y } = b;
+    const core = this.boss!;
+    const x = core.x;
+    const y = Math.min(core.y, 520);
+    const name = this.bossName();
     this.bossActive = false;
     this.boss = null;
-    for (const c of this.bossColliders) c.destroy();
-    this.bossColliders = [];
-    b.destroy();
+    this.mawPullUntil = 0;
     this.score += 1000 * this.stage;
     this.cameras.main.shake(500, 0.015);
     this.cameras.main.flash(200, 255, 43, 214);
+    this.bossParts.forEach((p, i) => {
+      const px = p.x;
+      const py = p.y;
+      this.time.delayedCall(i * 60, () => this.sparks.explode(30, px, py));
+      p.destroy();
+    });
+    this.bossParts = [];
     for (let i = 0; i < 6; i++) {
       this.time.delayedCall(i * 90, () =>
         this.sparks.explode(40, x + Phaser.Math.Between(-80, 80), y + Phaser.Math.Between(-60, 60)),
@@ -847,7 +1150,7 @@ export class GameScene extends Phaser.Scene {
       this.tweens.add({ targets: k, scale: 1.2, yoyo: true, repeat: -1, duration: 400 });
     }
     this.phase = 'clear';
-    this.banner('BOSS DOWN!', `It dropped ${drops} part${drops > 1 ? 's' : ''}. Grab them!`);
+    this.banner(`${name} DOWN!`, `It dropped ${drops} part${drops > 1 ? 's' : ''}. Grab them!`);
   }
 
   // ---------------------------------------------------------------------------
@@ -1070,7 +1373,9 @@ export class GameScene extends Phaser.Scene {
       }
       if (this.stageTime >= WAVE_DURATION_MS) {
         this.phase = 'warning';
-        this.banner('WARNING', 'Something big is coming...');
+        const next = BOSSES[BOSS_ORDER[(this.stage - 1) % BOSS_ORDER.length]];
+        const mk = this.bossCycle();
+        this.banner('WARNING', `${next.name}${mk > 0 ? ` MK ${mk + 1}` : ''} approaches\n${next.taunt}`);
         this.cameras.main.shake(800, 0.004);
         this.time.delayedCall(2200, () => {
           this.phase = 'boss';
@@ -1122,6 +1427,12 @@ export class GameScene extends Phaser.Scene {
     const speed = this.moveSpeed();
     v.normalize().scale(speed);
     this.player.setVelocity(v.x, v.y);
+    if (this.boss && time < this.mawPullUntil) {
+      // The Maw is inhaling: get dragged toward its jaws.
+      const body = this.player.body as Phaser.Physics.Arcade.Body;
+      body.velocity.y -= 250;
+      body.velocity.x += Phaser.Math.Clamp(this.boss.x - this.player.x, -1, 1) * 90;
+    }
     this.player.setRotation(Phaser.Math.Linear(this.player.rotation, (v.x / speed) * 0.2, 0.2));
 
     // Blink while invulnerable
@@ -1203,6 +1514,7 @@ export class GameScene extends Phaser.Scene {
 
     // Boss bar
     if (this.boss) {
+      this.hudBoss.setVisible(true).setText(this.bossName());
       const bw = GAME_WIDTH - 80;
       const bf = Phaser.Math.Clamp(this.bossHp / this.bossMaxHp, 0, 1);
       g.fillStyle(0x000000, 0.5).fillRect(40, 84, bw, 10);
@@ -1210,6 +1522,7 @@ export class GameScene extends Phaser.Scene {
       g.lineStyle(1, 0xffffff, 0.6).strokeRect(40, 84, bw, 10);
     }
 
+    if (!this.boss) this.hudBoss.setVisible(false);
     this.hudShip.setText(`${this.hull.name}  ${Math.max(0, Math.ceil(this.hp))}/${this.maxHp}`);
     this.hudScore.setText(`${this.score}`);
     this.hudStage.setText(this.phase === 'boss' ? `STAGE ${this.stage}  BOSS` : `STAGE ${this.stage}`);
