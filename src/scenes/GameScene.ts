@@ -11,7 +11,10 @@ import {
   POWERUP_IDS,
   POWERUP_NAMES,
   PowerUpId,
+  ABSORB_PERK,
+  SHIP_IDS,
   SLOT_NAMES,
+  ShipId,
   SlotState,
 } from '../data';
 import type { MergeData } from './MergeScene';
@@ -32,6 +35,9 @@ const PERKS = {
   speed: { max: 0.8, rate: 12 }, // up to +80% move speed
   hull: { max: 300, rate: 25 }, // up to +300 max hull
   size: { max: 1.5, rate: 40 }, // up to 2.5x ship size
+  damage: { max: 1.5, rate: 15 }, // up to +150% damage
+  luck: { max: 0.25, rate: 12 }, // up to +25% power-up drop chance
+  regen: { max: 6, rate: 15 }, // up to 6 hull per second
 };
 type BossKind = 'warden' | 'hive' | 'serpent' | 'twins' | 'maw';
 const BOSS_ORDER: BossKind[] = ['warden', 'hive', 'serpent', 'twins', 'maw'];
@@ -55,6 +61,8 @@ class Enemy extends Phaser.Physics.Arcade.Image {
   spawnTime = 0;
   baseX = 0;
   targetY = 0;
+  mode = 0;
+  modeUntil = 0;
   label?: Phaser.GameObjects.Text;
 }
 
@@ -68,7 +76,15 @@ export class GameScene extends Phaser.Scene {
   /** Saved part layout (by slot index) while you're a pod. */
   private cargo: (SlotState | null)[] = [];
   /** Permanent pilot boosts from absorbed planes. */
-  private absorbs = { dart: 0, weaver: 0, brute: 0 };
+  private absorbs: Record<ShipId, number> = GameScene.noAbsorbs();
+  private saws: Phaser.Physics.Arcade.Image[] = [];
+  private sawGroup!: Phaser.Physics.Arcade.Group;
+  private zap!: Phaser.GameObjects.Graphics;
+  private flakCounter = 0;
+
+  private static noAbsorbs(): Record<ShipId, number> {
+    return Object.fromEntries(SHIP_IDS.map((id) => [id, 0])) as Record<ShipId, number>;
+  }
   private partSprites: (Phaser.GameObjects.Image | null)[] = [];
   private slotNextFire: number[] = [];
   private drones: Phaser.GameObjects.Image[] = [];
@@ -83,7 +99,7 @@ export class GameScene extends Phaser.Scene {
 
   // World
   /** Separate bullet pools per weapon so a flood of cannon fire can't starve missiles, lasers or drones. */
-  private pools!: Record<'main' | 'laser' | 'missile' | 'drone', Phaser.Physics.Arcade.Group>;
+  private pools!: Record<'main' | 'laser' | 'missile' | 'drone' | 'flame', Phaser.Physics.Arcade.Group>;
   private pBullets!: Phaser.Physics.Arcade.Group[];
   private eBullets!: Phaser.Physics.Arcade.Group;
   private enemies!: Phaser.Physics.Arcade.Group;
@@ -150,6 +166,7 @@ export class GameScene extends Phaser.Scene {
       laser: this.physics.add.group({ maxSize: 150 }),
       missile: this.physics.add.group({ maxSize: 150 }),
       drone: this.physics.add.group({ maxSize: 200 }),
+      flame: this.physics.add.group({ maxSize: 250 }),
     };
     this.pBullets = Object.values(this.pools);
     this.eBullets = this.physics.add.group({ maxSize: 500 });
@@ -157,6 +174,8 @@ export class GameScene extends Phaser.Scene {
     this.powerups = this.physics.add.group();
     this.pickups = this.physics.add.group();
     this.bossGroup = this.physics.add.group();
+    this.sawGroup = this.physics.add.group();
+    this.zap = this.add.graphics().setDepth(19).setBlendMode(Phaser.BlendModes.ADD);
 
     this.player = this.physics.add.image(GAME_WIDTH / 2, GAME_HEIGHT - 160, 'pod');
     this.player.setCollideWorldBounds(true).setDepth(10);
@@ -203,6 +222,8 @@ export class GameScene extends Phaser.Scene {
     this.physics.add.overlap(this.player, this.powerups, (_p, u) => this.collectPowerUp(u as Img));
     this.physics.add.overlap(this.player, this.pickups, (_p, k) => this.collectPickup(k as Img));
     this.physics.add.overlap(this.pBullets, this.bossGroup, (b, part) => this.onBulletHitBoss(b as Img, part as Img));
+    this.physics.add.overlap(this.sawGroup, this.enemies, (sw, e) => this.sawHit(sw as Img, e as Enemy));
+    this.physics.add.overlap(this.sawGroup, this.bossGroup, (sw, part) => this.sawHit(sw as Img, part as Img));
     this.physics.add.overlap(this.player, this.bossGroup, () => {
       if (this.bossActive) this.damagePlayer(30);
     });
@@ -228,7 +249,8 @@ export class GameScene extends Phaser.Scene {
   private resetState() {
     this.slots = [];
     this.cargo = [];
-    this.absorbs = { dart: 0, weaver: 0, brute: 0 };
+    this.absorbs = GameScene.noAbsorbs();
+    this.saws = [];
     this.partSprites = [];
     this.slotNextFire = [];
     this.drones = [];
@@ -358,7 +380,7 @@ export class GameScene extends Phaser.Scene {
   /** Every absorbed plane makes the ship a bit bigger (and easier to hit). */
   private shipScale() {
     if (this.hull.id === 'pod') return 1;
-    const n = this.absorbs.dart + this.absorbs.weaver + this.absorbs.brute;
+    const n = SHIP_IDS.reduce((t, id) => t + this.absorbs[id], 0);
     return 1 + soft(n, PERKS.size);
   }
 
@@ -398,6 +420,18 @@ export class GameScene extends Phaser.Scene {
       12,
       this.slots.reduce((n, s) => n + (s?.id === 'drone' ? s.level : 0), 0),
     );
+    const sawCount = Math.min(
+      12,
+      this.slots.reduce((n, s) => n + (s?.id === 'saw' ? s.level : 0), 0),
+    );
+    while (this.saws.length > sawCount) this.saws.pop()!.destroy();
+    while (this.saws.length < sawCount) {
+      const sw = this.physics.add.image(this.player.x, this.player.y, 'saw').setDepth(12);
+      this.sawGroup.add(sw);
+      sw.setCircle(14, 3, 3);
+      sw.setData('hitAt', new Map<Phaser.GameObjects.GameObject, number>());
+      this.saws.push(sw);
+    }
     while (this.drones.length > droneCount) this.drones.pop()!.destroy();
     while (this.drones.length < droneCount) {
       this.drones.push(this.add.image(this.player.x, this.player.y, 'drone').setDepth(11));
@@ -426,11 +460,11 @@ export class GameScene extends Phaser.Scene {
     speed: number,
     dmg: number,
     tex = 'bullet',
-    opts: { pierce?: boolean; homing?: boolean; scale?: number; pool?: 'drone' } = {},
-  ) {
+    opts: { pierce?: boolean; homing?: boolean; scale?: number; pool?: 'drone' | 'flame'; life?: number } = {},
+  ): Img | null {
     const pool = opts.pool ?? (tex === 'laser' ? 'laser' : tex === 'missile' ? 'missile' : 'main');
     const b = this.pools[pool].get(x, y, tex) as Img | null;
-    if (!b) return;
+    if (!b) return null;
     b.setTexture(tex)
       .setActive(true)
       .setVisible(true)
@@ -442,11 +476,19 @@ export class GameScene extends Phaser.Scene {
     b.body!.reset(x, y);
     b.setBodySize(14, 14);
     b.setVelocity(Math.sin(angle) * speed, -Math.cos(angle) * speed);
-    b.setData('dmg', dmg);
+    b.setData('dmg', dmg * this.dmgMult());
+    b.setData('dieAt', opts.life ? this.time.now + opts.life : 0);
+    b.setData('flak', 0);
+    b.setAlpha(1);
     b.setData('pierce', !!opts.pierce);
     b.setData('homing', !!opts.homing);
     b.setData('speed', speed);
     b.setData('hits', new Set<Phaser.GameObjects.GameObject>());
+    return b;
+  }
+
+  private dmgMult() {
+    return 1 + soft(this.absorbs.lancer, PERKS.damage);
   }
 
   private enemyShoot(x: number, y: number, angle: number, speed: number, big = false): Img | null {
@@ -496,6 +538,31 @@ export class GameScene extends Phaser.Scene {
       case 'spread':
         for (const a of [-0.36, -0.18, 0, 0.18, 0.36]) this.shoot(x, top + 6, a, 820, dmg);
         break;
+      case 'beam':
+        this.shoot(x, top, 0, 1400, dmg, 'laser', { pierce: true, scale: 1.4 });
+        break;
+      case 'flak': {
+        // Big slow shell that bursts into shrapnel.
+        for (const side of [-1, 1]) {
+          const shell = this.shoot(x + side * 26, top + 20, side * 0.05, 520, dmg, 'flak');
+          if (!shell) continue;
+          const id = ++this.flakCounter;
+          shell.setData('flak', id);
+          this.time.delayedCall(330, () => {
+            if (!shell.active || shell.getData('flak') !== id) return;
+            const sx = shell.x;
+            const sy = shell.y;
+            this.killBullet(shell);
+            this.sparks.explode(6, sx, sy);
+            for (let k = 0; k < 10; k++) this.shoot(sx, sy, (k / 10) * Math.PI * 2, 600, 6);
+          });
+        }
+        break;
+      }
+      case 'ring':
+        for (let k = 0; k < 8; k++) this.shoot(x, y, (k / 8) * Math.PI * 2 + time / 600, 700, dmg);
+        this.shoot(x, top, 0, 900, dmg);
+        break;
     }
     if (time < this.spreadUntil) {
       for (const a of [-0.5, -0.25, 0.25, 0.5]) this.shoot(x, top + 6, a, 850, dmg);
@@ -536,6 +603,31 @@ export class GameScene extends Phaser.Scene {
           this.slotNextFire[i] = time + Math.max(300, 900 - 100 * L) * rapid;
           break;
         }
+        case 'flame': {
+          // Cone of short-lived fire, pointing away from the slot.
+          const dir = off.x < -1 ? -0.5 : off.x > 1 ? 0.5 : 0;
+          const width = 0.25 + 0.06 * Math.min(L, 8);
+          const life = 260 + 50 * Math.min(L, 8);
+          for (let k = 0; k < 3; k++) {
+            const a = dir + Phaser.Math.FloatBetween(-width, width);
+            this.shoot(p.x, p.y, a, Phaser.Math.Between(380, 520), 3 + L, 'flame', {
+              pierce: true,
+              pool: 'flame',
+              life,
+              scale: Phaser.Math.FloatBetween(0.8, 1.6),
+            });
+          }
+          this.slotNextFire[i] = time + 45 * rapid;
+          break;
+        }
+        case 'tesla':
+          this.teslaZap(p.x, p.y, L);
+          this.slotNextFire[i] = time + Math.max(220, 650 - 50 * L) * rapid;
+          break;
+        case 'reflector':
+          this.reflectPulse(p.x, p.y, L);
+          this.slotNextFire[i] = time + Math.max(350, 1400 - 120 * L) * rapid;
+          break;
         default:
           this.slotNextFire[i] = time + 1000;
       }
@@ -545,6 +637,96 @@ export class GameScene extends Phaser.Scene {
       for (const d of this.drones) this.shoot(d.x, d.y - 8, 0, 900, 5, 'bullet', { pool: 'drone' });
       this.droneNextFire = time + 320 * rapid;
     }
+  }
+
+  /** Chain lightning: hit the nearest enemies within range, then arc between them. */
+  private teslaZap(x: number, y: number, L: number) {
+    const range = 200 * this.shipScale() + 20 * L;
+    const targets: { x: number; y: number; hit: () => void }[] = [];
+    for (const o of this.enemies.getChildren()) {
+      const e = o as Enemy;
+      if (!e.active || e.stunned) continue;
+      if (Phaser.Math.Distance.Between(x, y, e.x, e.y) < range) {
+        targets.push({ x: e.x, y: e.y, hit: () => this.damageEnemy(e, (8 + 4 * L) * this.dmgMult()) });
+      }
+    }
+    if (this.boss && this.bossActive) {
+      for (const p of this.bossParts) {
+        if (Phaser.Math.Distance.Between(x, y, p.x, p.y) < range + 60) {
+          targets.push({ x: p.x, y: p.y, hit: () => this.damageBoss((8 + 4 * L) * this.dmgMult()) });
+          break;
+        }
+      }
+    }
+    if (!targets.length) return;
+    targets.sort((a, b) => Phaser.Math.Distance.Between(x, y, a.x, a.y) - Phaser.Math.Distance.Between(x, y, b.x, b.y));
+    let from = { x, y };
+    for (const t of targets.slice(0, L + 1)) {
+      this.drawBolt(from.x, from.y, t.x, t.y);
+      t.hit();
+      from = t;
+    }
+  }
+
+  private drawBolt(x1: number, y1: number, x2: number, y2: number) {
+    const g = this.zap;
+    const pts: { x: number; y: number }[] = [{ x: x1, y: y1 }];
+    const steps = 6;
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      pts.push({ x: x1 + (x2 - x1) * t + Phaser.Math.Between(-12, 12), y: y1 + (y2 - y1) * t + Phaser.Math.Between(-12, 12) });
+    }
+    pts.push({ x: x2, y: y2 });
+    g.lineStyle(6, NEON.cyan, 0.3);
+    g.strokePoints(pts, false);
+    g.lineStyle(2, 0xffffff, 1);
+    g.strokePoints(pts, false);
+    this.time.delayedCall(70, () => g.clear());
+  }
+
+  /** Grab nearby enemy bullets and fire them back upward. */
+  private reflectPulse(x: number, y: number, L: number) {
+    const radius = (90 + 25 * Math.min(L, 10)) * this.shipScale();
+    let caught = 0;
+    for (const o of this.eBullets.getChildren()) {
+      const b = o as Img;
+      if (!b.active || Phaser.Math.Distance.Between(x, y, b.x, b.y) > radius) continue;
+      const bx = b.x;
+      const by = b.y;
+      this.killBullet(b);
+      this.shoot(bx, by, Phaser.Math.FloatBetween(-0.3, 0.3), 900, 8 + 2 * L, 'bullet');
+      caught++;
+    }
+    if (caught > 0) {
+      const ring = this.add.circle(x, y, radius, NEON.yellow, 0).setStrokeStyle(3, NEON.yellow, 0.8).setDepth(18);
+      this.tweens.add({ targets: ring, alpha: 0, scale: 1.15, duration: 220, onComplete: () => ring.destroy() });
+    }
+  }
+
+  private sawHit(sw: Img, target: Enemy | Img) {
+    if (!sw.visible || !target.active) return;
+    const hitAt = sw.getData('hitAt') as Map<Phaser.GameObjects.GameObject, number>;
+    const now = this.time.now;
+    if ((hitAt.get(target) ?? 0) > now) return;
+    hitAt.set(target, now + 120);
+    this.sparks.emitParticleAt(sw.x, sw.y, 3);
+    const dmg = 12 * this.dmgMult();
+    if (target instanceof Enemy) this.damageEnemy(target, dmg);
+    else if (this.bossActive) this.damageBoss(dmg);
+  }
+
+  /** A slow bullet that bursts into a ring after a delay (eggs, mines). */
+  private hatch(b: Img | null, delay: number, shards: number, speed: number) {
+    if (!b) return;
+    const id = ++this.eggCounter;
+    b.setData('egg', id);
+    this.time.delayedCall(delay, () => {
+      if (!b.active || b.getData('egg') !== id) return;
+      const { x, y } = b;
+      this.killBullet(b);
+      this.sparks.explode(8, x, y);
+      for (let k = 0; k < shards; k++) this.enemyShoot(x, y, (k / shards) * Math.PI * 2, speed);
+    });
   }
 
   private nearestTarget(x: number, y: number): Phaser.GameObjects.Components.Transform | null {
@@ -603,6 +785,21 @@ export class GameScene extends Phaser.Scene {
     const roll = Math.random();
     // Capped so Darts never get crowded out (they used to vanish from stage 12 on).
     const bruteChance = Math.min(0.3, 0.1 + 0.03 * s);
+    const special = Math.random();
+    if (special < 0.12) {
+      // Lancer pack: they line up, lock on and charge.
+      const n = Phaser.Math.Between(2, 3 + Math.min(s, 3));
+      for (let i = 0; i < n; i++) this.spawnEnemy('lancer', Phaser.Math.Between(40, GAME_WIDTH - 40), -40 - i * 50);
+      return;
+    }
+    if (special < 0.2 && s >= 2) {
+      this.spawnEnemy('bomber', Phaser.Math.Between(90, GAME_WIDTH - 90), -40);
+      return;
+    }
+    if (special < 0.28 && s >= 2) {
+      for (let i = 0; i < Phaser.Math.Between(1, 2); i++) this.spawnEnemy('phantom', Phaser.Math.Between(60, GAME_WIDTH - 60), -40 - i * 60);
+      return;
+    }
     if (roll < bruteChance) {
       this.spawnEnemy('brute', Phaser.Math.Between(80, GAME_WIDTH - 80), -50);
     } else if (roll < bruteChance + 0.3) {
@@ -647,6 +844,44 @@ export class GameScene extends Phaser.Scene {
             e.setVelocityX(Math.sin(t * 0.8) * 60);
           }
           break;
+        case 'lancer':
+          // 0: descend, 1: lock on (shaking), 2: charge
+          if (e.mode === 0 && e.y >= e.targetY) {
+            e.mode = 1;
+            e.modeUntil = time + 650;
+            e.setVelocity(0, 0);
+            e.setTint(0xff2b2b);
+          } else if (e.mode === 1) {
+            e.x += Phaser.Math.Between(-2, 2);
+            e.rotation = this.angleToPlayer(e.x, e.y) * -1;
+            if (time > e.modeUntil) {
+              e.mode = 2;
+              e.clearTint();
+              const a = this.angleToPlayer(e.x, e.y);
+              e.setVelocity(Math.sin(a) * (560 + 20 * this.stage), Math.cos(a) * (560 + 20 * this.stage));
+            }
+          }
+          break;
+        case 'bomber':
+          if (e.y >= e.targetY * 0.6) e.setVelocityY(35);
+          e.x = e.baseX + Math.sin(t * 0.7) * 50;
+          break;
+        case 'phantom':
+          // Blink to a new spot every so often, then shoot from there.
+          if (e.y > 40 && time > e.modeUntil) {
+            e.modeUntil = time + 1700;
+            this.sparks.explode(10, e.x, e.y);
+            e.setPosition(Phaser.Math.Between(40, GAME_WIDTH - 40), Phaser.Math.Between(80, 420));
+            e.setVelocity(0, 30);
+            e.setAlpha(0.2);
+            this.tweens.add({ targets: e, alpha: 1, duration: 250 });
+            e.nextShot = time + 300;
+          }
+          break;
+      }
+      if (e.x < -80 || e.x > GAME_WIDTH + 80 || e.y < -300) {
+        e.destroy();
+        continue;
       }
 
       if (e.y > 0 && e.y < GAME_HEIGHT - 200 && time >= e.nextShot) {
@@ -655,6 +890,15 @@ export class GameScene extends Phaser.Scene {
         if (e.hull.id === 'brute') {
           const base = this.angleToPlayer(e.x, e.y);
           for (const a of [-0.4, -0.2, 0, 0.2, 0.4]) this.enemyShoot(e.x, e.y + 30, base + a, speed, true);
+        } else if (e.hull.id === 'lancer') {
+          // Lancers don't shoot. They ARE the bullet.
+        } else if (e.hull.id === 'bomber') {
+          const mine = this.enemyShoot(e.x, e.y + 20, 0, 70, true);
+          mine?.setTexture('mine');
+          this.hatch(mine, 1500, 8, speed * 0.8);
+        } else if (e.hull.id === 'phantom') {
+          const base = this.angleToPlayer(e.x, e.y);
+          for (const a of [-0.2, 0, 0.2]) this.enemyShoot(e.x, e.y, base + a, speed);
         } else {
           this.enemyShoot(e.x, e.y + 20, this.angleToPlayer(e.x, e.y), speed);
         }
@@ -715,7 +959,7 @@ export class GameScene extends Phaser.Scene {
     this.sparks.explode(killedByPlayer ? 24 : 10, e.x, e.y);
     if (killedByPlayer) {
       this.score += e.hull.score * this.stage;
-      if (Math.random() < 0.12) this.spawnPowerUp(e.x, e.y);
+      if (Math.random() < 0.12 + soft(this.absorbs.bomber, PERKS.luck)) this.spawnPowerUp(e.x, e.y);
     }
     e.label?.destroy();
     e.destroy();
@@ -727,14 +971,14 @@ export class GameScene extends Phaser.Scene {
       if (this.hull.id === 'pod') {
         this.steal(e);
       } else {
-        const kind = e.hull.id as 'dart' | 'weaver' | 'brute';
+        const kind = e.hull.id as ShipId;
         this.absorbs[kind] += 1;
         this.recalcMaxHp();
         this.refreshParts();
         const heal = Math.round(this.maxHp * 0.15);
         this.hp = Math.min(this.maxHp, this.hp + heal);
         this.score += e.hull.score * this.stage;
-        const perk = { dart: '+FIRE RATE', weaver: '+SPEED', brute: '+MAX HULL' }[kind];
+        const perk = ABSORB_PERK[kind];
         this.floatText(e.x, e.y, `ABSORBED! ${perk}`, '#ff2bd6', 18);
         this.sparks.explode(20, e.x, e.y);
         e.label?.destroy();
@@ -1273,6 +1517,7 @@ export class GameScene extends Phaser.Scene {
     this.player.setVisible(false);
     this.player.body!.enable = false;
     for (const d of this.drones) d.setVisible(false);
+    for (const sw of this.saws) sw.setVisible(false);
     for (const p of this.partSprites) p?.setVisible(false);
     this.physics.pause();
     const style = { fontFamily: 'monospace', color: '#ffffff', align: 'center' as const };
@@ -1454,6 +1699,20 @@ export class GameScene extends Phaser.Scene {
       d.setRotation(a);
     });
 
+    const ns = this.saws.length;
+    this.saws.forEach((sw, i) => {
+      const a = -time / 160 + (i / ns) * Math.PI * 2;
+      const r = 44 * this.shipScale() + 8;
+      sw.setPosition(this.player.x + Math.cos(a) * r, this.player.y + Math.sin(a) * r);
+      sw.setRotation(time / 30);
+      sw.setVisible(this.player.visible);
+    });
+
+    // Phantom regen perk (ships only).
+    if (this.hull.id !== 'pod' && this.absorbs.phantom > 0) {
+      this.hp = Math.min(this.maxHp, this.hp + soft(this.absorbs.phantom, PERKS.regen) * (this.game.loop.delta / 1000));
+    }
+
     const shielded = time < this.shieldUntil;
     this.shieldSprite.setVisible(shielded).setPosition(this.player.x, this.player.y);
     if (shielded) this.shieldSprite.setAlpha(this.shieldUntil - time < 1500 ? 0.4 + 0.4 * Math.sin(time / 60) : 0.9);
@@ -1478,6 +1737,15 @@ export class GameScene extends Phaser.Scene {
         b.setData('speed', sp);
         b.setVelocity(Math.sin(b.rotation) * sp, -Math.cos(b.rotation) * sp);
         if (Math.random() < 0.5) this.sparks.emitParticleAt(b.x, b.y, 1);
+      }
+      const dieAt = b.getData('dieAt') as number;
+      if (dieAt) {
+        const left = dieAt - this.time.now;
+        if (left <= 0) {
+          this.killBullet(b);
+          continue;
+        }
+        b.setAlpha(Math.min(1, left / 150));
       }
       if (b.y < -60 || b.y > GAME_HEIGHT + 60 || b.x < -60 || b.x > GAME_WIDTH + 60) this.killBullet(b);
     }
@@ -1539,6 +1807,9 @@ export class GameScene extends Phaser.Scene {
     if (a.dart) perks.push(`DART x${a.dart} FIRE +${Math.round(soft(a.dart, PERKS.fire) * 100)}%`);
     if (a.weaver) perks.push(`WEAVER x${a.weaver} SPEED +${Math.round(soft(a.weaver, PERKS.speed) * 100)}%`);
     if (a.brute) perks.push(`BRUTE x${a.brute} HULL +${Math.round(soft(a.brute, PERKS.hull))}`);
+    if (a.lancer) perks.push(`LANCER x${a.lancer} DMG +${Math.round(soft(a.lancer, PERKS.damage) * 100)}%`);
+    if (a.bomber) perks.push(`BOMBER x${a.bomber} LUCK +${Math.round(soft(a.bomber, PERKS.luck) * 100)}%`);
+    if (a.phantom) perks.push(`PHANTOM x${a.phantom} REGEN ${soft(a.phantom, PERKS.regen).toFixed(1)}/s`);
     this.hudPerks.setText(perks.join('\n'));
 
     this.hudFire.setText(`Move: arrows/WASD   Auto-fire ${this.autoFire ? 'ON' : 'OFF'} (F)`);

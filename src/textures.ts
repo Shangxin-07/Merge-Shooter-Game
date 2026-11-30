@@ -165,6 +165,66 @@ export function makeTextures(scene: Phaser.Scene) {
     ]),
   );
 
+  neon(
+    scene,
+    'lancer',
+    40,
+    74,
+    NEON.cyan,
+    poly([
+      { x: 20, y: 3 },
+      { x: 26, y: 30 },
+      { x: 36, y: 56 },
+      { x: 26, y: 50 },
+      { x: 20, y: 70 },
+      { x: 14, y: 50 },
+      { x: 4, y: 56 },
+      { x: 14, y: 30 },
+    ]),
+  );
+
+  neon(scene, 'bomber', 88, 54, NEON.lime, (g) => {
+    g.strokePoints(
+      [
+        { x: 44, y: 4 },
+        { x: 56, y: 16 },
+        { x: 84, y: 24 },
+        { x: 84, y: 34 },
+        { x: 56, y: 38 },
+        { x: 50, y: 50 },
+        { x: 38, y: 50 },
+        { x: 32, y: 38 },
+        { x: 4, y: 34 },
+        { x: 4, y: 24 },
+        { x: 32, y: 16 },
+      ],
+      true,
+    );
+    g.strokeCircle(22, 29, 4);
+    g.strokeCircle(66, 29, 4);
+  });
+
+  neon(scene, 'phantom', 48, 48, 0xd8d8ff, (g) => {
+    g.strokePoints(
+      [
+        { x: 24, y: 3 },
+        { x: 45, y: 24 },
+        { x: 24, y: 45 },
+        { x: 3, y: 24 },
+      ],
+      true,
+    );
+    g.strokePoints(
+      [
+        { x: 24, y: 13 },
+        { x: 35, y: 24 },
+        { x: 24, y: 35 },
+        { x: 13, y: 24 },
+      ],
+      true,
+    );
+  });
+
   // Boss: big hex core with spikes.
   neon(scene, 'boss', 200, 170, NEON.magenta, (g) => {
     const cx = 100;
@@ -377,6 +437,49 @@ export function makeTextures(scene: Phaser.Scene) {
     ]),
   );
 
+  neon(scene, 'part_flame', 22, 26, NEON.orange, (g) => {
+    g.strokePoints(
+      [
+        { x: 11, y: 3 },
+        { x: 18, y: 14 },
+        { x: 15, y: 23 },
+        { x: 7, y: 23 },
+        { x: 4, y: 14 },
+      ],
+      true,
+    );
+  });
+  neon(scene, 'part_tesla', 22, 26, NEON.cyan, (g) => {
+    g.strokeCircle(11, 8, 5);
+    g.strokeRect(6, 14, 10, 9);
+  });
+  neon(scene, 'part_saw', 24, 24, 0xffffff, (g) => {
+    g.strokeCircle(12, 12, 6);
+    for (let i = 0; i < 6; i++) {
+      const a = (Math.PI / 3) * i;
+      g.lineBetween(12 + Math.cos(a) * 6, 12 + Math.sin(a) * 6, 12 + Math.cos(a + 0.5) * 10, 12 + Math.sin(a + 0.5) * 10);
+    }
+  });
+  neon(scene, 'part_reflector', 24, 20, NEON.yellow, (g) => {
+    g.beginPath();
+    g.arc(12, 16, 9, Math.PI, 0, false);
+    g.strokePath();
+  });
+  // Orbiting buzzsaw blade.
+  neon(scene, 'saw', 34, 34, 0xffffff, (g) => {
+    const pts: { x: number; y: number }[] = [];
+    for (let i = 0; i < 16; i++) {
+      const a = (Math.PI / 8) * i;
+      const r = i % 2 === 0 ? 14 : 9;
+      pts.push({ x: 17 + Math.cos(a) * r, y: 17 + Math.sin(a) * r });
+    }
+    g.strokePoints(pts, true);
+    g.strokeCircle(17, 17, 3);
+  });
+  glowDot(scene, 'flame', 6, NEON.orange);
+  glowDot(scene, 'flak', 8, NEON.lime);
+  glowDot(scene, 'mine', 10, NEON.lime);
+
   // --- Badges --------------------------------------------------------------
   badge(scene, 'pu_rapid', 'R', NEON.yellow);
   badge(scene, 'pu_spread', 'S', NEON.cyan);
@@ -389,6 +492,10 @@ export function makeTextures(scene: Phaser.Scene) {
   badge(scene, 'pick_missile', 'M', NEON.orange, 44);
   badge(scene, 'pick_drone', 'D', NEON.lime, 44);
   badge(scene, 'pick_armor', 'A', NEON.magenta, 44);
+  badge(scene, 'pick_flame', 'F', NEON.orange, 44);
+  badge(scene, 'pick_tesla', 'T', NEON.cyan, 44);
+  badge(scene, 'pick_saw', 'Z', 0xffffff, 44);
+  badge(scene, 'pick_reflector', 'R', NEON.yellow, 44);
 
   // --- Misc ----------------------------------------------------------------
   if (!scene.textures.exists('spark')) {

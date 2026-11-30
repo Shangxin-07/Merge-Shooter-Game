@@ -1,8 +1,10 @@
 // Static game data: hulls you can steal, bolt-on components, power-ups.
 // Numbers are deliberately silly. Balance is not a goal.
 
-export type HullId = 'pod' | 'dart' | 'weaver' | 'brute';
-export type WeaponPattern = 'single' | 'twin' | 'wave' | 'spread';
+export type HullId = 'pod' | 'dart' | 'weaver' | 'brute' | 'lancer' | 'bomber' | 'phantom';
+export type ShipId = Exclude<HullId, 'pod'>;
+export const SHIP_IDS: ShipId[] = ['dart', 'weaver', 'brute', 'lancer', 'bomber', 'phantom'];
+export type WeaponPattern = 'single' | 'twin' | 'wave' | 'spread' | 'beam' | 'flak' | 'ring';
 
 export interface HullDef {
   id: HullId;
@@ -95,9 +97,73 @@ export const HULLS: Record<HullId, HullDef> = {
     score: 50,
     slots: standardSlots(72, 68),
   },
+  lancer: {
+    id: 'lancer',
+    name: 'Lancer',
+    tex: 'lancer',
+    hp: 50,
+    speed: 470,
+    fireMs: 170,
+    pattern: 'beam',
+    dmg: 11,
+    enemyHp: 16,
+    enemySpeed: 170,
+    enemyFireMs: 99999,
+    score: 25,
+    slots: standardSlots(36, 70),
+  },
+  bomber: {
+    id: 'bomber',
+    name: 'Bomber',
+    tex: 'bomber',
+    hp: 120,
+    speed: 270,
+    fireMs: 380,
+    pattern: 'flak',
+    dmg: 16,
+    enemyHp: 45,
+    enemySpeed: 60,
+    enemyFireMs: 1800,
+    score: 40,
+    slots: standardSlots(84, 50),
+  },
+  phantom: {
+    id: 'phantom',
+    name: 'Phantom',
+    tex: 'phantom',
+    hp: 40,
+    speed: 480,
+    fireMs: 200,
+    pattern: 'ring',
+    dmg: 6,
+    enemyHp: 18,
+    enemySpeed: 110,
+    enemyFireMs: 1700,
+    score: 30,
+    slots: standardSlots(60, 60),
+  },
 };
 
-export type ComponentId = 'cannon' | 'laser' | 'missile' | 'drone' | 'armor';
+/** What absorbing each ship type permanently improves. */
+export const ABSORB_PERK: Record<ShipId, string> = {
+  dart: '+FIRE RATE',
+  weaver: '+SPEED',
+  brute: '+MAX HULL',
+  lancer: '+DAMAGE',
+  bomber: '+LUCK',
+  phantom: '+REGEN',
+};
+
+export type ComponentId =
+  | 'cannon'
+  | 'laser'
+  | 'missile'
+  | 'drone'
+  | 'armor'
+  | 'flame'
+  | 'tesla'
+  | 'saw'
+  | 'reflector';
 
 export interface ComponentDef {
   id: ComponentId;
@@ -142,6 +208,34 @@ export const COMPONENTS: Record<ComponentId, ComponentDef> = {
     blurb: '+30 max hull per level, and ramming enemies hurts them.',
     part: 'part_armor',
     pick: 'pick_armor',
+  },
+  flame: {
+    id: 'flame',
+    name: 'Flamethrower',
+    blurb: 'Short-range cone of fire. Shreds anything close. Longer and wider per level.',
+    part: 'part_flame',
+    pick: 'pick_flame',
+  },
+  tesla: {
+    id: 'tesla',
+    name: 'Tesla Coil',
+    blurb: 'Zaps nearby enemies with chain lightning. One more target per level.',
+    part: 'part_tesla',
+    pick: 'pick_tesla',
+  },
+  saw: {
+    id: 'saw',
+    name: 'Buzzsaw',
+    blurb: 'Spinning blades orbit close to your hull and grind enemies. One more per level.',
+    part: 'part_saw',
+    pick: 'pick_saw',
+  },
+  reflector: {
+    id: 'reflector',
+    name: 'Reflector',
+    blurb: 'Pulses to catch nearby enemy bullets and fire them back. Bigger, faster per level.',
+    part: 'part_reflector',
+    pick: 'pick_reflector',
   },
 };
 
