@@ -1,10 +1,12 @@
 import Phaser from 'phaser';
 import { NEON } from './config';
 
+type Pt = { x: number; y: number };
+
 /**
  * Builds every sprite as glowing neon line art at runtime, so the game
- * needs no image files. Each texture is drawn twice: a thick faint stroke
- * for the glow, then a thin bright stroke on top.
+ * needs no image files. Each shape is stroked three times: a wide faint
+ * glow, a medium glow, then a thin bright core.
  */
 function neon(
   scene: Phaser.Scene,
@@ -14,55 +16,300 @@ function neon(
   color: number,
   draw: (g: Phaser.GameObjects.Graphics) => void,
 ) {
+  if (scene.textures.exists(key)) return;
   const g = scene.add.graphics();
   g.lineStyle(8, color, 0.18);
   draw(g);
-  g.lineStyle(4, color, 0.35);
+  g.lineStyle(4, color, 0.4);
   draw(g);
-  g.lineStyle(2, 0xffffff, 0.9);
+  g.lineStyle(2, 0xffffff, 0.95);
   draw(g);
   g.generateTexture(key, w, h);
   g.destroy();
 }
 
+function poly(points: Pt[]) {
+  return (g: Phaser.GameObjects.Graphics) => g.strokePoints(points, true);
+}
+
+function glowDot(scene: Phaser.Scene, key: string, r: number, color: number) {
+  if (scene.textures.exists(key)) return;
+  const g = scene.add.graphics();
+  const size = r * 2 + 8;
+  g.fillStyle(color, 0.25);
+  g.fillCircle(size / 2, size / 2, r + 4);
+  g.fillStyle(color, 0.6);
+  g.fillCircle(size / 2, size / 2, r + 1);
+  g.fillStyle(0xffffff, 1);
+  g.fillCircle(size / 2, size / 2, Math.max(1, r - 2));
+  g.generateTexture(key, size, size);
+  g.destroy();
+}
+
+function glowBar(scene: Phaser.Scene, key: string, w: number, h: number, color: number) {
+  if (scene.textures.exists(key)) return;
+  const g = scene.add.graphics();
+  g.fillStyle(color, 0.35);
+  g.fillRoundedRect(0, 0, w, h, Math.min(w, h) / 2);
+  g.fillStyle(0xffffff, 1);
+  g.fillRoundedRect(w * 0.25, h * 0.12, w * 0.5, h * 0.76, Math.min(w, h) / 4);
+  g.generateTexture(key, w, h);
+  g.destroy();
+}
+
+/** A glowing ring with a letter in the middle (power-ups, component pickups). */
+function badge(scene: Phaser.Scene, key: string, label: string, color: number, size = 34) {
+  if (scene.textures.exists(key)) return;
+  const rt = scene.make.renderTexture({ width: size, height: size }, false);
+  const g = scene.make.graphics({}, false);
+  const c = size / 2;
+  g.lineStyle(6, color, 0.25);
+  g.strokeCircle(c, c, c - 5);
+  g.lineStyle(2, color, 1);
+  g.strokeCircle(c, c, c - 5);
+  g.fillStyle(color, 0.15);
+  g.fillCircle(c, c, c - 6);
+  rt.draw(g);
+  const t = scene.make.text(
+    {
+      text: label,
+      style: {
+        fontFamily: 'monospace',
+        fontSize: `${Math.round(size * 0.45)}px`,
+        fontStyle: 'bold',
+        color: '#ffffff',
+      },
+    },
+    false,
+  );
+  t.setOrigin(0.5);
+  rt.draw(t, c, c);
+  rt.saveTexture(key);
+  g.destroy();
+  t.destroy();
+}
+
 export function makeTextures(scene: Phaser.Scene) {
-  // Player fighter: arrowhead with swept wings.
-  neon(scene, 'player', 48, 56, NEON.cyan, (g) => {
+  // --- Hulls (drawn nose-up; enemies use flipY) ---------------------------
+  neon(scene, 'pod', 32, 32, NEON.lime, (g) => {
+    g.strokeCircle(16, 16, 9);
     g.strokePoints(
       [
-        { x: 24, y: 4 },
-        { x: 34, y: 30 },
-        { x: 44, y: 44 },
-        { x: 30, y: 40 },
-        { x: 24, y: 52 },
-        { x: 18, y: 40 },
-        { x: 4, y: 44 },
-        { x: 14, y: 30 },
+        { x: 8, y: 22 },
+        { x: 4, y: 28 },
       ],
-      true,
+      false,
+    );
+    g.strokePoints(
+      [
+        { x: 24, y: 22 },
+        { x: 28, y: 28 },
+      ],
+      false,
     );
   });
 
-  // Player bullet: short bright bar.
-  const b = scene.add.graphics();
-  b.fillStyle(NEON.yellow, 0.35);
-  b.fillRoundedRect(0, 0, 8, 22, 4);
-  b.fillStyle(0xffffff, 1);
-  b.fillRoundedRect(2, 3, 4, 16, 2);
-  b.generateTexture('bullet', 8, 22);
-  b.destroy();
+  neon(
+    scene,
+    'dart',
+    48,
+    56,
+    NEON.orange,
+    poly([
+      { x: 24, y: 4 },
+      { x: 34, y: 30 },
+      { x: 44, y: 44 },
+      { x: 30, y: 40 },
+      { x: 24, y: 52 },
+      { x: 18, y: 40 },
+      { x: 4, y: 44 },
+      { x: 14, y: 30 },
+    ]),
+  );
 
-  // Thruster spark.
-  const s = scene.add.graphics();
-  s.fillStyle(0xffffff, 1);
-  s.fillCircle(4, 4, 4);
-  s.generateTexture('spark', 8, 8);
-  s.destroy();
+  neon(
+    scene,
+    'weaver',
+    60,
+    52,
+    NEON.yellow,
+    poly([
+      { x: 30, y: 4 },
+      { x: 40, y: 18 },
+      { x: 56, y: 14 },
+      { x: 48, y: 36 },
+      { x: 30, y: 48 },
+      { x: 12, y: 36 },
+      { x: 4, y: 14 },
+      { x: 20, y: 18 },
+    ]),
+  );
 
-  // Background star.
-  const st = scene.add.graphics();
-  st.fillStyle(0xffffff, 1);
-  st.fillRect(0, 0, 2, 2);
-  st.generateTexture('star', 2, 2);
-  st.destroy();
+  neon(
+    scene,
+    'brute',
+    72,
+    68,
+    NEON.magenta,
+    poly([
+      { x: 26, y: 4 },
+      { x: 46, y: 4 },
+      { x: 54, y: 20 },
+      { x: 68, y: 26 },
+      { x: 68, y: 50 },
+      { x: 52, y: 64 },
+      { x: 20, y: 64 },
+      { x: 4, y: 50 },
+      { x: 4, y: 26 },
+      { x: 18, y: 20 },
+    ]),
+  );
+
+  // Boss: big hex core with spikes.
+  neon(scene, 'boss', 200, 170, NEON.magenta, (g) => {
+    const cx = 100;
+    const cy = 85;
+    const hex = (r: number) =>
+      Array.from({ length: 6 }, (_, i) => ({
+        x: cx + r * Math.cos((Math.PI / 3) * i),
+        y: cy + r * Math.sin((Math.PI / 3) * i) * 0.85,
+      }));
+    g.strokePoints(hex(70), true);
+    g.strokePoints(hex(42), true);
+    g.strokeCircle(cx, cy, 16);
+    for (const s of [-1, 1]) {
+      g.strokePoints(
+        [
+          { x: cx + s * 70, y: cy },
+          { x: cx + s * 96, y: cy - 30 },
+          { x: cx + s * 92, y: cy + 34 },
+        ],
+        true,
+      );
+    }
+    g.strokePoints(
+      [
+        { x: cx - 20, y: cy + 58 },
+        { x: cx, y: cy + 80 },
+        { x: cx + 20, y: cy + 58 },
+      ],
+      false,
+    );
+  });
+
+  // --- Projectiles ---------------------------------------------------------
+  glowBar(scene, 'bullet', 8, 22, NEON.yellow);
+  glowBar(scene, 'laser', 6, 40, NEON.cyan);
+  glowBar(scene, 'missile', 8, 16, NEON.orange);
+  glowDot(scene, 'ebullet', 5, NEON.magenta);
+  glowDot(scene, 'ebullet_big', 9, NEON.orange);
+
+  // Drone: small diamond.
+  neon(
+    scene,
+    'drone',
+    22,
+    22,
+    NEON.lime,
+    poly([
+      { x: 11, y: 3 },
+      { x: 19, y: 11 },
+      { x: 11, y: 19 },
+      { x: 3, y: 11 },
+    ]),
+  );
+
+  // --- Bolt-on component sprites (what shows on the ship) ------------------
+  neon(scene, 'part_cannon', 20, 26, NEON.yellow, (g) => {
+    g.strokeRect(4, 10, 12, 12);
+    g.strokeRect(7, 2, 6, 8);
+  });
+  neon(scene, 'part_laser', 22, 22, NEON.cyan, (g) => {
+    g.strokeCircle(11, 11, 6);
+    g.strokePoints(
+      [
+        { x: 11, y: 2 },
+        { x: 11, y: 20 },
+      ],
+      false,
+    );
+  });
+  neon(
+    scene,
+    'part_missile',
+    22,
+    24,
+    NEON.orange,
+    poly([
+      { x: 4, y: 6 },
+      { x: 18, y: 6 },
+      { x: 18, y: 20 },
+      { x: 4, y: 20 },
+    ]),
+  );
+  neon(
+    scene,
+    'part_drone',
+    22,
+    22,
+    NEON.lime,
+    poly([
+      { x: 11, y: 3 },
+      { x: 19, y: 11 },
+      { x: 11, y: 19 },
+      { x: 3, y: 11 },
+    ]),
+  );
+  neon(
+    scene,
+    'part_armor',
+    24,
+    22,
+    NEON.magenta,
+    poly([
+      { x: 4, y: 4 },
+      { x: 20, y: 4 },
+      { x: 22, y: 12 },
+      { x: 12, y: 20 },
+      { x: 2, y: 12 },
+    ]),
+  );
+
+  // --- Badges --------------------------------------------------------------
+  badge(scene, 'pu_rapid', 'R', NEON.yellow);
+  badge(scene, 'pu_spread', 'S', NEON.cyan);
+  badge(scene, 'pu_shield', 'O', NEON.lime);
+  badge(scene, 'pu_bomb', 'B', NEON.orange);
+  badge(scene, 'pu_repair', '+', NEON.magenta);
+
+  badge(scene, 'pick_cannon', 'C', NEON.yellow, 44);
+  badge(scene, 'pick_laser', 'L', NEON.cyan, 44);
+  badge(scene, 'pick_missile', 'M', NEON.orange, 44);
+  badge(scene, 'pick_drone', 'D', NEON.lime, 44);
+  badge(scene, 'pick_armor', 'A', NEON.magenta, 44);
+
+  // --- Misc ----------------------------------------------------------------
+  if (!scene.textures.exists('spark')) {
+    const s = scene.add.graphics();
+    s.fillStyle(0xffffff, 1);
+    s.fillCircle(4, 4, 4);
+    s.generateTexture('spark', 8, 8);
+    s.destroy();
+  }
+  if (!scene.textures.exists('star')) {
+    const st = scene.add.graphics();
+    st.fillStyle(0xffffff, 1);
+    st.fillRect(0, 0, 2, 2);
+    st.generateTexture('star', 2, 2);
+    st.destroy();
+  }
+  if (!scene.textures.exists('shield')) {
+    const sh = scene.add.graphics();
+    sh.lineStyle(6, NEON.lime, 0.25);
+    sh.strokeCircle(50, 50, 44);
+    sh.lineStyle(2, NEON.lime, 0.9);
+    sh.strokeCircle(50, 50, 44);
+    sh.generateTexture('shield', 100, 100);
+    sh.destroy();
+  }
 }

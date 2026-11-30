@@ -1,65 +1,207 @@
 import Phaser from 'phaser';
 import { GAME_HEIGHT, GAME_WIDTH, NEON, VERSION } from '../config';
 import { makeTextures } from '../textures';
+import {
+  COMPONENTS,
+  COMPONENT_IDS,
+  ComponentId,
+  HULLS,
+  HullDef,
+  HullId,
+  POWERUP_IDS,
+  POWERUP_NAMES,
+  PowerUpId,
+  SlotState,
+} from '../data';
+import type { MergeData } from './MergeScene';
 
-const PLAYER_SPEED = 380;
-const BULLET_SPEED = 900;
-const FIRE_INTERVAL_MS = 90;
+type Img = Phaser.Physics.Arcade.Image;
+type Phase = 'waves' | 'warning' | 'boss' | 'clear' | 'dead';
+
 const GRID_SPACING = 60;
-const SCROLL_SPEED = 140; // px per second
+const SCROLL_SPEED = 140;
+const WAVE_DURATION_MS = 40000;
+const ARMOR_HP_PER_LEVEL = 60;
+
+class Enemy extends Phaser.Physics.Arcade.Image {
+  hull!: HullDef;
+  hp = 1;
+  maxHp = 1;
+  nextShot = 0;
+  stunned = false;
+  stunnedUntil = 0;
+  spawnTime = 0;
+  baseX = 0;
+  targetY = 0;
+  label?: Phaser.GameObjects.Text;
+}
 
 export class GameScene extends Phaser.Scene {
-  private player!: Phaser.Physics.Arcade.Image;
-  private bullets!: Phaser.Physics.Arcade.Group;
+  // Player
+  private player!: Img;
+  private hull!: HullDef;
+  private hp = 0;
+  private maxHp = 0;
+  private slots: (SlotState | null)[] = [];
+  private cargo: SlotState[] = [];
+  private partSprites: (Phaser.GameObjects.Image | null)[] = [];
+  private slotNextFire: number[] = [];
+  private drones: Phaser.GameObjects.Image[] = [];
+  private droneNextFire = 0;
+  private lastShot = 0;
+  private invulnUntil = 0;
+  private rapidUntil = 0;
+  private spreadUntil = 0;
+  private shieldUntil = 0;
+  private shieldSprite!: Phaser.GameObjects.Image;
+  private autoFire = true;
+
+  // World
+  private pBullets!: Phaser.Physics.Arcade.Group;
+  private eBullets!: Phaser.Physics.Arcade.Group;
+  private enemies!: Phaser.Physics.Arcade.Group;
+  private powerups!: Phaser.Physics.Arcade.Group;
+  private pickups!: Phaser.Physics.Arcade.Group;
+  private boss: Img | null = null;
+  private bossHp = 0;
+  private bossMaxHp = 0;
+  private bossNextAttack = 0;
+  private bossAttackIdx = 0;
+  private bossActive = false;
+  private bossColliders: Phaser.Physics.Arcade.Collider[] = [];
+  private sparks!: Phaser.GameObjects.Particles.ParticleEmitter;
+
+  // Flow
+  private phase: Phase = 'waves';
+  private stage = 1;
+  private stageTime = 0;
+  private nextSpawn = 0;
+  private score = 0;
+  private merging = false;
+
+  // Input
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
   private wasd!: Record<'W' | 'A' | 'S' | 'D', Phaser.Input.Keyboard.Key>;
   private fireKey!: Phaser.Input.Keyboard.Key;
-  private lastShot = 0;
+
+  // Background + HUD
   private grid!: Phaser.GameObjects.Graphics;
   private gridOffset = 0;
   private stars: { img: Phaser.GameObjects.Image; speed: number }[] = [];
+  private hud!: Phaser.GameObjects.Graphics;
+  private hudShip!: Phaser.GameObjects.Text;
+  private hudScore!: Phaser.GameObjects.Text;
+  private hudStage!: Phaser.GameObjects.Text;
+  private hudBuffs!: Phaser.GameObjects.Text;
+  private hudFire!: Phaser.GameObjects.Text;
 
   constructor() {
     super('game');
   }
 
+  // ---------------------------------------------------------------------------
+  // Setup
+  // ---------------------------------------------------------------------------
+
   create() {
     makeTextures(this);
+    this.resetState();
+    this.physics.resume();
     this.createBackground();
 
-    this.player = this.physics.add.image(GAME_WIDTH / 2, GAME_HEIGHT - 140, 'player');
-    this.player.setCollideWorldBounds(true);
-    this.player.setDepth(10);
+    this.pBullets = this.physics.add.group({ maxSize: 400 });
+    this.eBullets = this.physics.add.group({ maxSize: 500 });
+    this.enemies = this.physics.add.group();
+    this.powerups = this.physics.add.group();
+    this.pickups = this.physics.add.group();
 
-    // Thruster trail.
+    this.player = this.physics.add.image(GAME_WIDTH / 2, GAME_HEIGHT - 160, 'pod');
+    this.player.setCollideWorldBounds(true).setDepth(10);
+    this.shieldSprite = this.add.image(0, 0, 'shield').setDepth(12).setVisible(false);
+    this.setHull('pod', true);
+
     this.add
       .particles(0, 0, 'spark', {
         follow: this.player,
-        followOffset: { x: 0, y: 26 },
+        followOffset: { x: 0, y: 24 },
         speedY: { min: 120, max: 220 },
         speedX: { min: -20, max: 20 },
-        lifespan: 260,
-        scale: { start: 0.9, end: 0 },
+        lifespan: 240,
+        scale: { start: 0.8, end: 0 },
         alpha: { start: 0.9, end: 0 },
         tint: [NEON.magenta, NEON.cyan],
         blendMode: Phaser.BlendModes.ADD,
-        frequency: 18,
+        frequency: 20,
       })
       .setDepth(9);
 
-    this.bullets = this.physics.add.group({ defaultKey: 'bullet', maxSize: 80 });
+    this.sparks = this.add
+      .particles(0, 0, 'spark', {
+        speed: { min: 60, max: 360 },
+        lifespan: { min: 250, max: 700 },
+        scale: { start: 1, end: 0 },
+        alpha: { start: 1, end: 0 },
+        tint: [NEON.cyan, NEON.magenta, NEON.yellow, NEON.orange, 0xffffff],
+        blendMode: Phaser.BlendModes.ADD,
+        emitting: false,
+      })
+      .setDepth(20);
+
+    // Collisions
+    this.physics.add.overlap(this.pBullets, this.enemies, (b, e) =>
+      this.onBulletHitEnemy(b as Img, e as Enemy),
+    );
+    this.physics.add.overlap(this.eBullets, this.player, (a, b) => {
+      const bullet = (a === this.player ? b : a) as Img;
+      this.killBullet(bullet);
+      this.damagePlayer(10);
+    });
+    this.physics.add.overlap(this.player, this.enemies, (_p, e) => this.onTouchEnemy(e as Enemy));
+    this.physics.add.overlap(this.player, this.powerups, (_p, u) => this.collectPowerUp(u as Img));
+    this.physics.add.overlap(this.player, this.pickups, (_p, k) => this.collectPickup(k as Img));
 
     const kb = this.input.keyboard!;
     this.cursors = kb.createCursorKeys();
     this.wasd = kb.addKeys('W,A,S,D') as GameScene['wasd'];
     this.fireKey = kb.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
+    kb.on('keydown-F', () => {
+      this.autoFire = !this.autoFire;
+    });
+    kb.on('keydown-R', () => {
+      if (this.phase === 'dead') this.scene.restart();
+    });
+    kb.on('keydown-ENTER', () => {
+      if (this.phase === 'dead') this.scene.restart();
+    });
 
     this.createHud();
+    this.banner('STAGE 1', 'Shoot a ship, then fly into it to steal it!');
+  }
+
+  private resetState() {
+    this.slots = [];
+    this.cargo = [];
+    this.partSprites = [];
+    this.slotNextFire = [];
+    this.drones = [];
+    this.stars = [];
+    this.boss = null;
+    this.bossActive = false;
+    this.phase = 'waves';
+    this.stage = 1;
+    this.stageTime = 0;
+    this.nextSpawn = 1500;
+    this.score = 0;
+    this.merging = false;
+    this.invulnUntil = 0;
+    this.rapidUntil = 0;
+    this.spreadUntil = 0;
+    this.shieldUntil = 0;
+    this.lastShot = 0;
   }
 
   private createBackground() {
     this.grid = this.add.graphics().setDepth(0);
-
     for (let i = 0; i < 90; i++) {
       const depth = Phaser.Math.FloatBetween(0.2, 1);
       const img = this.add
@@ -71,52 +213,783 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  private drawGrid() {
-    const g = this.grid;
-    g.clear();
-    g.lineStyle(1, NEON.grid, 0.8);
-    for (let x = 0; x <= GAME_WIDTH; x += GRID_SPACING) {
-      g.lineBetween(x, 0, x, GAME_HEIGHT);
-    }
-    for (let y = this.gridOffset - GRID_SPACING; y <= GAME_HEIGHT; y += GRID_SPACING) {
-      g.lineBetween(0, y, GAME_WIDTH, y);
-    }
-  }
-
   private createHud() {
-    const style = { fontFamily: 'monospace', fontSize: '16px', color: '#00f0ff' };
+    const mono = { fontFamily: 'monospace', fontSize: '16px', color: '#00f0ff' };
+    this.hud = this.add.graphics().setDepth(100);
+    this.hudShip = this.add.text(12, 34, '', mono).setDepth(100);
+    this.hudScore = this.add
+      .text(GAME_WIDTH - 12, 10, '', { ...mono, fontSize: '20px', color: '#fff23a' })
+      .setOrigin(1, 0)
+      .setDepth(100);
+    this.hudStage = this.add
+      .text(GAME_WIDTH - 12, 36, '', { ...mono, color: '#ff2bd6' })
+      .setOrigin(1, 0)
+      .setDepth(100);
+    this.hudBuffs = this.add.text(12, 56, '', { ...mono, fontSize: '14px', color: '#7dff3a' }).setDepth(100);
     this.add
-      .text(GAME_WIDTH - 10, GAME_HEIGHT - 10, `v${VERSION}`, style)
+      .text(GAME_WIDTH - 10, GAME_HEIGHT - 10, `v${VERSION}`, mono)
       .setOrigin(1, 1)
       .setAlpha(0.8)
       .setDepth(100);
-    this.add
-      .text(10, GAME_HEIGHT - 10, 'Move: arrows/WASD   Fire: space', { ...style, color: '#ff2bd6' })
+    this.hudFire = this.add
+      .text(10, GAME_HEIGHT - 10, '', { ...mono, fontSize: '14px', color: '#ff2bd6' })
       .setOrigin(0, 1)
       .setAlpha(0.7)
       .setDepth(100);
   }
 
-  private fire(time: number) {
-    if (time - this.lastShot < FIRE_INTERVAL_MS) return;
-    this.lastShot = time;
-    for (const dx of [-8, 8]) {
-      const b = this.bullets.get(this.player.x + dx, this.player.y - 24) as
-        | Phaser.Physics.Arcade.Image
-        | null;
-      if (!b) continue;
-      b.setActive(true).setVisible(true).setDepth(8).setBlendMode(Phaser.BlendModes.ADD);
-      b.body!.enable = true;
-      b.setVelocity(0, -BULLET_SPEED);
+  // ---------------------------------------------------------------------------
+  // Player ship, slots and components
+  // ---------------------------------------------------------------------------
+
+  private armorLevels() {
+    return this.slots.reduce((n, s) => n + (s?.id === 'armor' ? s.level : 0), 0);
+  }
+
+  private recalcMaxHp() {
+    const old = this.maxHp;
+    this.maxHp = this.hull.hp + ARMOR_HP_PER_LEVEL * this.armorLevels();
+    if (this.maxHp > old) this.hp += this.maxHp - old;
+    this.hp = Math.min(this.hp, this.maxHp);
+  }
+
+  private setHull(id: HullId, initial = false) {
+    this.hull = HULLS[id];
+    this.player.setTexture(this.hull.tex).setFlipY(false);
+    this.player.setBodySize(this.player.width * 0.55, this.player.height * 0.6);
+
+    for (const p of this.partSprites) p?.destroy();
+    this.partSprites = this.hull.slots.map(() => null);
+    this.slots = this.hull.slots.map(() => null);
+    this.slotNextFire = this.hull.slots.map(() => 0);
+
+    if (!initial && this.hull.slots.length > 0) {
+      // Bolt everything from cargo back on.
+      const cargo = this.cargo;
+      this.cargo = [];
+      for (const c of cargo) this.attach(c.id, c.level);
+    }
+    this.maxHp = 0;
+    this.recalcMaxHp();
+    this.hp = this.maxHp;
+    this.refreshParts();
+  }
+
+  /** Auto-place a part: fuse with a match, else first empty slot, else cargo. */
+  private attach(id: ComponentId, level: number) {
+    const same = this.slots.findIndex((s) => s?.id === id);
+    if (same >= 0) {
+      this.slots[same]!.level += level;
+      return;
+    }
+    const empty = this.slots.findIndex((s) => !s);
+    if (empty >= 0) this.slots[empty] = { id, level };
+    else this.cargo.push({ id, level });
+  }
+
+  private placeInSlot(i: number, id: ComponentId) {
+    const cur = this.slots[i];
+    if (cur && cur.id === id) {
+      cur.level += 1;
+      this.floatText(this.player.x, this.player.y - 60, `FUSED! ${COMPONENTS[id].name} Lv${cur.level}`, '#fff23a');
+    } else {
+      this.slots[i] = { id, level: 1 };
+      this.floatText(this.player.x, this.player.y - 60, `${COMPONENTS[id].name} attached!`, '#7dff3a');
+    }
+    this.recalcMaxHp();
+    this.refreshParts();
+  }
+
+  private refreshParts() {
+    this.slots.forEach((s, i) => {
+      this.partSprites[i]?.destroy();
+      this.partSprites[i] = null;
+      if (!s) return;
+      const img = this.add
+        .image(0, 0, COMPONENTS[s.id].part)
+        .setDepth(11)
+        .setScale(1 + 0.25 * Math.min(s.level - 1, 6));
+      this.partSprites[i] = img;
+    });
+
+    const droneCount = Math.min(
+      12,
+      this.slots.reduce((n, s) => n + (s?.id === 'drone' ? s.level : 0), 0),
+    );
+    while (this.drones.length > droneCount) this.drones.pop()!.destroy();
+    while (this.drones.length < droneCount) {
+      this.drones.push(this.add.image(this.player.x, this.player.y, 'drone').setDepth(11));
     }
   }
 
+  private slotWorldPos(i: number) {
+    const off = this.hull.slots[i];
+    const r = this.player.rotation;
+    const cos = Math.cos(r);
+    const sin = Math.sin(r);
+    return {
+      x: this.player.x + off.x * cos - off.y * sin,
+      y: this.player.y + off.x * sin + off.y * cos,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Shooting
+  // ---------------------------------------------------------------------------
+
+  private shoot(
+    x: number,
+    y: number,
+    angle: number,
+    speed: number,
+    dmg: number,
+    tex = 'bullet',
+    opts: { pierce?: boolean; homing?: boolean; scale?: number } = {},
+  ) {
+    const b = this.pBullets.get(x, y, tex) as Img | null;
+    if (!b) return;
+    b.setTexture(tex)
+      .setActive(true)
+      .setVisible(true)
+      .setDepth(8)
+      .setScale(opts.scale ?? 1)
+      .setRotation(angle)
+      .setBlendMode(Phaser.BlendModes.ADD);
+    b.body!.enable = true;
+    b.body!.reset(x, y);
+    b.setBodySize(14, 14);
+    b.setVelocity(Math.sin(angle) * speed, -Math.cos(angle) * speed);
+    b.setData('dmg', dmg);
+    b.setData('pierce', !!opts.pierce);
+    b.setData('homing', !!opts.homing);
+    b.setData('speed', speed);
+    b.setData('hits', new Set<Phaser.GameObjects.GameObject>());
+  }
+
+  private enemyShoot(x: number, y: number, angle: number, speed: number, big = false) {
+    const tex = big ? 'ebullet_big' : 'ebullet';
+    const b = this.eBullets.get(x, y, tex) as Img | null;
+    if (!b) return;
+    b.setTexture(tex).setActive(true).setVisible(true).setDepth(9).setBlendMode(Phaser.BlendModes.ADD);
+    b.body!.enable = true;
+    b.body!.reset(x, y);
+    b.setCircle(big ? 7 : 4, b.width / 2 - (big ? 7 : 4), b.height / 2 - (big ? 7 : 4));
+    // angle measured from straight down
+    b.setVelocity(Math.sin(angle) * speed, Math.cos(angle) * speed);
+  }
+
+  private angleToPlayer(x: number, y: number) {
+    return Math.atan2(this.player.x - x, this.player.y - y);
+  }
+
+  private killBullet(b: Img) {
+    b.setActive(false).setVisible(false);
+    b.body!.enable = false;
+    b.setVelocity(0, 0);
+  }
+
+  private fireHull(time: number) {
+    const rapid = time < this.rapidUntil ? 0.5 : 1;
+    if (time - this.lastShot < this.hull.fireMs * rapid) return;
+    this.lastShot = time;
+    const { x, y } = this.player;
+    const top = y - this.player.height / 2;
+    const dmg = this.hull.dmg;
+    switch (this.hull.pattern) {
+      case 'single':
+        this.shoot(x, top, 0, 850, dmg);
+        break;
+      case 'twin':
+        this.shoot(x - 8, top + 6, 0, 950, dmg);
+        this.shoot(x + 8, top + 6, 0, 950, dmg);
+        break;
+      case 'wave': {
+        const a = Math.sin(time / 90) * 0.25;
+        this.shoot(x - 10, top + 8, a, 900, dmg);
+        this.shoot(x + 10, top + 8, -a, 900, dmg);
+        break;
+      }
+      case 'spread':
+        for (const a of [-0.36, -0.18, 0, 0.18, 0.36]) this.shoot(x, top + 6, a, 820, dmg);
+        break;
+    }
+    if (time < this.spreadUntil) {
+      for (const a of [-0.5, -0.25, 0.25, 0.5]) this.shoot(x, top + 6, a, 850, dmg);
+    }
+  }
+
+  private fireComponents(time: number) {
+    const rapid = time < this.rapidUntil ? 0.5 : 1;
+    this.slots.forEach((s, i) => {
+      if (!s || time < this.slotNextFire[i]) return;
+      const p = this.slotWorldPos(i);
+      const off = this.hull.slots[i];
+      const L = s.level;
+      switch (s.id) {
+        case 'cannon': {
+          const n = Math.min(L + 1, 9);
+          for (let k = 0; k < n; k++) {
+            const dx = (k - (n - 1) / 2) * 7;
+            this.shoot(p.x + dx, p.y - 10, dx * 0.006, 1000, 6);
+          }
+          this.slotNextFire[i] = time + 170 * rapid;
+          break;
+        }
+        case 'laser': {
+          const scale = 1 + 0.2 * Math.min(L, 8);
+          const dmg = 4 + 2 * L;
+          const angles = off.x < -1 ? [-1.0] : off.x > 1 ? [1.0] : [-0.45, 0.45];
+          for (const a of angles) this.shoot(p.x, p.y, a, 1100, dmg, 'laser', { pierce: true, scale });
+          this.slotNextFire[i] = time + Math.max(90, 420 - 60 * L) * rapid;
+          break;
+        }
+        case 'missile': {
+          const n = Math.min(L, 6);
+          for (let k = 0; k < n; k++) {
+            const a = (k - (n - 1) / 2) * 0.35 + Phaser.Math.FloatBetween(-0.1, 0.1);
+            this.shoot(p.x, p.y, a, 420, 14, 'missile', { homing: true });
+          }
+          this.slotNextFire[i] = time + Math.max(300, 900 - 100 * L) * rapid;
+          break;
+        }
+        default:
+          this.slotNextFire[i] = time + 1000;
+      }
+    });
+
+    if (this.drones.length && time >= this.droneNextFire) {
+      for (const d of this.drones) this.shoot(d.x, d.y - 8, 0, 900, 5);
+      this.droneNextFire = time + 320 * rapid;
+    }
+  }
+
+  private nearestTarget(x: number, y: number): Phaser.GameObjects.Components.Transform | null {
+    let best: Phaser.GameObjects.Components.Transform | null = null;
+    let bestD = Infinity;
+    for (const o of this.enemies.getChildren()) {
+      const e = o as Enemy;
+      if (!e.active || e.stunned) continue;
+      const d = Phaser.Math.Distance.Squared(x, y, e.x, e.y);
+      if (d < bestD) {
+        bestD = d;
+        best = e;
+      }
+    }
+    if (this.boss && this.bossActive) {
+      const d = Phaser.Math.Distance.Squared(x, y, this.boss.x, this.boss.y);
+      if (d < bestD) best = this.boss;
+    }
+    return best;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Enemies
+  // ---------------------------------------------------------------------------
+
+  private spawnEnemy(id: HullId, x: number, y: number) {
+    const def = HULLS[id];
+    const e = new Enemy(this, x, y, def.tex);
+    this.add.existing(e);
+    this.enemies.add(e);
+    e.hull = def;
+    const hpScale = 1 + 0.35 * (this.stage - 1);
+    e.hp = e.maxHp = def.enemyHp * hpScale;
+    e.setFlipY(true).setDepth(6);
+    e.setBodySize(e.width * 0.7, e.height * 0.7);
+    e.spawnTime = this.time.now;
+    e.nextShot = this.time.now + Phaser.Math.Between(400, def.enemyFireMs + 400);
+    e.baseX = x;
+    e.targetY = Phaser.Math.Between(120, 320);
+    if (id === 'dart') {
+      const drift = Phaser.Math.Clamp((this.player.x - x) * 0.25, -80, 80);
+      e.setVelocity(drift, def.enemySpeed);
+    } else {
+      e.setVelocity(0, def.enemySpeed);
+    }
+    return e;
+  }
+
+  private spawnWave() {
+    const s = this.stage;
+    const roll = Math.random();
+    const bruteChance = 0.1 + 0.05 * s;
+    if (roll < bruteChance) {
+      this.spawnEnemy('brute', Phaser.Math.Between(80, GAME_WIDTH - 80), -50);
+    } else if (roll < bruteChance + 0.3) {
+      const n = Phaser.Math.Between(2, 3);
+      const x0 = Phaser.Math.Between(120, GAME_WIDTH - 120);
+      for (let i = 0; i < n; i++) this.spawnEnemy('weaver', x0, -40 - i * 70);
+    } else {
+      const n = Phaser.Math.Between(3, 5 + Math.min(s, 4));
+      const cx = Phaser.Math.Between(80, GAME_WIDTH - 80);
+      for (let i = 0; i < n; i++) {
+        const side = i % 2 === 0 ? 1 : -1;
+        const k = Math.ceil(i / 2);
+        this.spawnEnemy('dart', Phaser.Math.Clamp(cx + side * k * 36, 30, GAME_WIDTH - 30), -40 - k * 40);
+      }
+    }
+  }
+
+  private updateEnemies(time: number) {
+    for (const o of [...this.enemies.getChildren()]) {
+      const e = o as Enemy;
+      if (!e.active) continue;
+
+      if (e.stunned) {
+        e.setAlpha(0.5 + 0.5 * Math.sin(time / 50));
+        e.label?.setPosition(e.x, e.y - 40);
+        if (time > e.stunnedUntil || e.y > GAME_HEIGHT + 60) this.destroyEnemy(e, false);
+        continue;
+      }
+
+      const t = (time - e.spawnTime) / 1000;
+      switch (e.hull.id) {
+        case 'weaver':
+          e.x = e.baseX + Math.sin(t * 2.2) * 90;
+          break;
+        case 'brute':
+          if (e.y >= e.targetY) {
+            e.setVelocityY(0);
+            e.setVelocityX(Math.sin(t * 0.8) * 60);
+          }
+          break;
+      }
+
+      if (e.y > 0 && e.y < GAME_HEIGHT - 200 && time >= e.nextShot) {
+        e.nextShot = time + e.hull.enemyFireMs * Phaser.Math.FloatBetween(0.8, 1.3);
+        const speed = 220 + 25 * this.stage;
+        if (e.hull.id === 'brute') {
+          const base = this.angleToPlayer(e.x, e.y);
+          for (const a of [-0.4, -0.2, 0, 0.2, 0.4]) this.enemyShoot(e.x, e.y + 30, base + a, speed, true);
+        } else {
+          this.enemyShoot(e.x, e.y + 20, this.angleToPlayer(e.x, e.y), speed);
+        }
+      }
+
+      if (e.y > GAME_HEIGHT + 80) e.destroy();
+    }
+  }
+
+  private onBulletHitEnemy(b: Img, e: Enemy) {
+    if (!b.active || !e.active) return;
+    if (b.getData('pierce')) {
+      const hits = b.getData('hits') as Set<Phaser.GameObjects.GameObject>;
+      if (hits.has(e)) return;
+      hits.add(e);
+    } else {
+      this.killBullet(b);
+    }
+    this.damageEnemy(e, b.getData('dmg') as number);
+  }
+
+  private damageEnemy(e: Enemy, dmg: number) {
+    if (e.stunned) {
+      // A stunned ship pops if you keep shooting it.
+      this.destroyEnemy(e, true);
+      return;
+    }
+    e.hp -= dmg;
+    e.setTintFill(0xffffff);
+    this.time.delayedCall(40, () => e.active && !e.stunned && e.clearTint());
+    if (e.hp > 0) return;
+
+    // When you're a pod, every kill leaves a ship you can steal.
+    // In a ship, some still get stunned so you can absorb them for repairs.
+    const stunChance = this.hull.id === 'pod' ? 1 : 0.18;
+    if (Math.random() < stunChance) this.stunEnemy(e);
+    else this.destroyEnemy(e, true);
+  }
+
+  private stunEnemy(e: Enemy) {
+    e.stunned = true;
+    e.stunnedUntil = this.time.now + 4500;
+    e.clearTint();
+    e.setTint(0xffffff);
+    e.setVelocity(0, 50);
+    this.sparks.explode(10, e.x, e.y);
+    const msg = this.hull.id === 'pod' ? 'STEAL ME!' : 'ABSORB';
+    e.label = this.add
+      .text(e.x, e.y - 40, msg, {
+        fontFamily: 'monospace',
+        fontSize: '14px',
+        fontStyle: 'bold',
+        color: this.hull.id === 'pod' ? '#7dff3a' : '#ff2bd6',
+      })
+      .setOrigin(0.5)
+      .setDepth(50);
+  }
+
+  private destroyEnemy(e: Enemy, killedByPlayer: boolean) {
+    if (!e.active) return;
+    this.sparks.explode(killedByPlayer ? 24 : 10, e.x, e.y);
+    if (killedByPlayer) {
+      this.score += e.hull.score * this.stage;
+      if (Math.random() < 0.12) this.spawnPowerUp(e.x, e.y);
+    }
+    e.label?.destroy();
+    e.destroy();
+  }
+
+  private onTouchEnemy(e: Enemy) {
+    if (!e.active || this.phase === 'dead') return;
+    if (e.stunned) {
+      if (this.hull.id === 'pod') {
+        this.steal(e);
+      } else {
+        const heal = Math.round(this.maxHp * 0.25);
+        this.hp = Math.min(this.maxHp, this.hp + heal);
+        this.score += e.hull.score * this.stage;
+        this.floatText(e.x, e.y, `ABSORBED +${heal}`, '#ff2bd6');
+        this.sparks.explode(20, e.x, e.y);
+        e.label?.destroy();
+        e.destroy();
+      }
+      return;
+    }
+    // Ramming
+    const armor = this.armorLevels();
+    const ramDmg = 25 + 40 * armor;
+    this.damageEnemy(e, ramDmg);
+    this.damagePlayer(armor > 0 ? 10 : 20);
+  }
+
+  private steal(e: Enemy) {
+    const id = e.hull.id;
+    this.sparks.explode(40, e.x, e.y);
+    this.player.setPosition(e.x, e.y);
+    e.label?.destroy();
+    e.destroy();
+    this.setHull(id);
+    this.invulnUntil = this.time.now + 1200;
+    this.cameras.main.flash(120, 125, 255, 58);
+    this.floatText(this.player.x, this.player.y - 50, `STOLE A ${this.hull.name.toUpperCase()}!`, '#7dff3a', 22);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Boss
+  // ---------------------------------------------------------------------------
+
+  private spawnBoss() {
+    this.boss = this.physics.add.image(GAME_WIDTH / 2, -120, 'boss').setDepth(7);
+    this.boss.setTint(Phaser.Display.Color.HSVToRGB(((this.stage - 1) * 0.17) % 1, 0.6, 1).color);
+    this.boss.setBodySize(150, 120);
+    this.bossMaxHp = this.bossHp = 1400 * (1 + 0.7 * (this.stage - 1));
+    this.bossActive = false;
+    this.bossAttackIdx = 0;
+    this.tweens.add({
+      targets: this.boss,
+      y: 190,
+      duration: 2200,
+      ease: 'Cubic.easeOut',
+      onComplete: () => {
+        this.bossActive = true;
+        this.bossNextAttack = this.time.now + 600;
+      },
+    });
+
+    this.bossColliders = [
+      this.physics.add.overlap(this.pBullets, this.boss, (a, b) => {
+        const bullet = (a === this.boss ? b : a) as Img;
+        this.onBulletHitBoss(bullet);
+      }),
+      this.physics.add.overlap(this.player, this.boss, () => this.damagePlayer(25)),
+    ];
+  }
+
+  private onBulletHitBoss(b: Img) {
+    if (!b.active || !this.boss || !this.bossActive) return;
+    if (b.getData('pierce')) {
+      const hits = b.getData('hits') as Set<Phaser.GameObjects.GameObject>;
+      if (hits.has(this.boss)) return;
+      hits.add(this.boss);
+    } else {
+      this.killBullet(b);
+    }
+    this.damageBoss(b.getData('dmg') as number);
+  }
+
+  private damageBoss(dmg: number) {
+    if (!this.boss) return;
+    this.bossHp -= dmg;
+    this.boss.setAlpha(0.7);
+    this.time.delayedCall(30, () => this.boss?.setAlpha(1));
+    if (this.bossHp <= 0) this.killBoss();
+  }
+
+  private updateBoss(time: number) {
+    const b = this.boss;
+    if (!b || !this.bossActive) return;
+    b.x = GAME_WIDTH / 2 + Math.sin(time / 1300) * 150;
+    b.rotation = Math.sin(time / 900) * 0.05;
+
+    const enraged = this.bossHp < this.bossMaxHp / 2;
+    if (time < this.bossNextAttack) return;
+    const speed = 200 + 20 * this.stage;
+    const pattern = this.bossAttackIdx++ % 3;
+    if (pattern === 0) {
+      // Radial burst
+      const n = 18 + 2 * this.stage;
+      const off = Math.random();
+      for (let i = 0; i < n; i++) this.enemyShoot(b.x, b.y, off + (i / n) * Math.PI * 2, speed);
+    } else if (pattern === 1) {
+      // Three aimed volleys of big shots
+      for (let v = 0; v < 3; v++) {
+        this.time.delayedCall(v * 220, () => {
+          if (!this.boss) return;
+          const a = this.angleToPlayer(this.boss.x, this.boss.y + 60);
+          for (const d of [-0.15, 0, 0.15]) this.enemyShoot(this.boss.x, this.boss.y + 60, a + d, speed + 60, true);
+        });
+      }
+    } else {
+      // Spiral
+      const shots = 36;
+      for (let i = 0; i < shots; i++) {
+        this.time.delayedCall(i * 40, () => {
+          if (!this.boss) return;
+          const a = (i / shots) * Math.PI * 4;
+          this.enemyShoot(this.boss.x - 60, this.boss.y + 20, a, speed * 0.9);
+          this.enemyShoot(this.boss.x + 60, this.boss.y + 20, -a, speed * 0.9);
+        });
+      }
+    }
+    if (enraged && Math.random() < 0.5) {
+      this.spawnEnemy('dart', b.x - 70, b.y + 40);
+      this.spawnEnemy('dart', b.x + 70, b.y + 40);
+    }
+    this.bossNextAttack = time + (enraged ? 1500 : 2300);
+  }
+
+  private killBoss() {
+    const b = this.boss!;
+    const { x, y } = b;
+    this.bossActive = false;
+    this.boss = null;
+    for (const c of this.bossColliders) c.destroy();
+    this.bossColliders = [];
+    b.destroy();
+    this.score += 1000 * this.stage;
+    this.cameras.main.shake(500, 0.015);
+    this.cameras.main.flash(200, 255, 43, 214);
+    for (let i = 0; i < 6; i++) {
+      this.time.delayedCall(i * 90, () =>
+        this.sparks.explode(40, x + Phaser.Math.Between(-80, 80), y + Phaser.Math.Between(-60, 60)),
+      );
+    }
+    this.clearEnemyBullets();
+    for (const o of [...this.enemies.getChildren()]) this.destroyEnemy(o as Enemy, true);
+
+    const drops = Phaser.Math.Between(1, 3);
+    for (let i = 0; i < drops; i++) {
+      const id = Phaser.Utils.Array.GetRandom(COMPONENT_IDS);
+      const k = this.pickups.create(x + (i - (drops - 1) / 2) * 70, y, COMPONENTS[id].pick) as Img;
+      k.setData('comp', id).setData('born', this.time.now).setDepth(15);
+      k.setVelocity(0, 60);
+      this.tweens.add({ targets: k, scale: 1.2, yoyo: true, repeat: -1, duration: 400 });
+    }
+    this.phase = 'clear';
+    this.banner('BOSS DOWN!', `It dropped ${drops} part${drops > 1 ? 's' : ''}. Grab them!`);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pickups and power-ups
+  // ---------------------------------------------------------------------------
+
+  private spawnPowerUp(x: number, y: number) {
+    const id = Phaser.Utils.Array.GetRandom(POWERUP_IDS) as PowerUpId;
+    const u = this.powerups.create(x, y, `pu_${id}`) as Img;
+    u.setData('pu', id).setDepth(5).setVelocity(0, 90);
+  }
+
+  private collectPowerUp(u: Img) {
+    if (!u.active) return;
+    const id = u.getData('pu') as PowerUpId;
+    u.destroy();
+    const now = this.time.now;
+    switch (id) {
+      case 'rapid':
+        this.rapidUntil = now + 8000;
+        break;
+      case 'spread':
+        this.spreadUntil = now + 8000;
+        break;
+      case 'shield':
+        this.shieldUntil = now + 6000;
+        break;
+      case 'repair':
+        this.hp = Math.min(this.maxHp, this.hp + Math.round(this.maxHp * 0.4));
+        break;
+      case 'bomb':
+        this.cameras.main.flash(250, 255, 138, 31);
+        this.cameras.main.shake(250, 0.01);
+        this.clearEnemyBullets();
+        for (const o of [...this.enemies.getChildren()]) {
+          const e = o as Enemy;
+          if (!e.stunned) this.destroyEnemy(e, true);
+        }
+        if (this.boss && this.bossActive) this.damageBoss(150);
+        break;
+    }
+    this.floatText(this.player.x, this.player.y - 50, POWERUP_NAMES[id], '#ffffff');
+  }
+
+  private collectPickup(k: Img) {
+    if (!k.active || this.merging) return;
+    const id = k.getData('comp') as ComponentId;
+    k.destroy();
+
+    if (this.hull.slots.length === 0) {
+      this.cargo.push({ id, level: 1 });
+      this.floatText(this.player.x, this.player.y - 50, `${COMPONENTS[id].name} stored. Steal a ship!`, '#7dff3a');
+      return;
+    }
+
+    this.merging = true;
+    const data: MergeData = {
+      hullTex: this.hull.tex,
+      hullName: this.hull.name,
+      slotOffsets: this.hull.slots,
+      slots: this.slots.map((s) => (s ? { ...s } : null)),
+      compId: id,
+      onDone: (i) => {
+        this.placeInSlot(i, id);
+        this.merging = false;
+        this.invulnUntil = this.time.now + 800;
+      },
+    };
+    this.scene.pause();
+    this.scene.launch('merge', data);
+  }
+
+  private clearEnemyBullets() {
+    for (const o of this.eBullets.getChildren()) {
+      const b = o as Img;
+      if (b.active) {
+        this.sparks.explode(1, b.x, b.y);
+        this.killBullet(b);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Damage and death
+  // ---------------------------------------------------------------------------
+
+  private damagePlayer(dmg: number) {
+    const now = this.time.now;
+    if (this.phase === 'dead' || now < this.invulnUntil || now < this.shieldUntil) return;
+    this.hp -= dmg;
+    this.invulnUntil = now + 450;
+    this.cameras.main.shake(120, 0.006);
+    this.player.setTintFill(0xff2b2b);
+    this.time.delayedCall(80, () => this.player.clearTint());
+    if (this.hp <= 0) this.onShipDestroyed();
+  }
+
+  private onShipDestroyed() {
+    const { x, y } = this.player;
+    this.sparks.explode(60, x, y);
+    this.cameras.main.shake(400, 0.02);
+
+    if (this.hull.id === 'pod') {
+      this.gameOver();
+      return;
+    }
+    // Eject: parts go to cargo and come back when you steal another ship.
+    for (const s of this.slots) if (s) this.cargo.push({ ...s });
+    this.setHull('pod', true);
+    this.invulnUntil = this.time.now + 2500;
+    this.floatText(x, y - 40, 'EJECTED! Steal another ship', '#ff8a1f', 20);
+    if (this.cargo.length) {
+      this.floatText(x, y - 10, `${this.cargo.length} part${this.cargo.length > 1 ? 's' : ''} saved in cargo`, '#7dff3a', 14);
+    }
+  }
+
+  private gameOver() {
+    this.phase = 'dead';
+    this.player.setVisible(false);
+    this.player.body!.enable = false;
+    for (const d of this.drones) d.setVisible(false);
+    for (const p of this.partSprites) p?.setVisible(false);
+    this.physics.pause();
+    const style = { fontFamily: 'monospace', color: '#ffffff', align: 'center' as const };
+    this.add
+      .text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 60, 'GAME OVER', { ...style, fontSize: '56px', fontStyle: 'bold', color: '#ff2bd6' })
+      .setOrigin(0.5)
+      .setDepth(200)
+      .setShadow(0, 0, '#ff2bd6', 18, true, true);
+    this.add
+      .text(GAME_WIDTH / 2, GAME_HEIGHT / 2 + 10, `Score ${this.score}\nReached stage ${this.stage}`, { ...style, fontSize: '22px' })
+      .setOrigin(0.5)
+      .setDepth(200);
+    this.add
+      .text(GAME_WIDTH / 2, GAME_HEIGHT / 2 + 90, 'Press R or ENTER to fly again', { ...style, fontSize: '18px', color: '#7dff3a' })
+      .setOrigin(0.5)
+      .setDepth(200);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Text helpers
+  // ---------------------------------------------------------------------------
+
+  private floatText(x: number, y: number, msg: string, color: string, size = 16) {
+    const t = this.add
+      .text(x, y, msg, { fontFamily: 'monospace', fontSize: `${size}px`, fontStyle: 'bold', color })
+      .setOrigin(0.5)
+      .setDepth(60)
+      .setShadow(0, 0, color, 8, true, true);
+    t.x = Phaser.Math.Clamp(x, t.width / 2 + 4, GAME_WIDTH - t.width / 2 - 4);
+    this.tweens.add({ targets: t, y: y - 50, alpha: 0, duration: 1400, onComplete: () => t.destroy() });
+  }
+
+  private banner(title: string, sub = '') {
+    const t = this.add
+      .text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 120, title, {
+        fontFamily: 'monospace',
+        fontSize: '46px',
+        fontStyle: 'bold',
+        color: '#00f0ff',
+      })
+      .setOrigin(0.5)
+      .setDepth(150)
+      .setShadow(0, 0, '#00f0ff', 16, true, true);
+    const s = this.add
+      .text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 70, sub, {
+        fontFamily: 'monospace',
+        fontSize: '17px',
+        color: '#ffffff',
+        align: 'center',
+        wordWrap: { width: GAME_WIDTH - 40 },
+      })
+      .setOrigin(0.5)
+      .setDepth(150);
+    this.tweens.add({ targets: [t, s], alpha: 0, delay: 2000, duration: 600, onComplete: () => (t.destroy(), s.destroy()) });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Main loop
+  // ---------------------------------------------------------------------------
+
   update(time: number, delta: number) {
     const dt = delta / 1000;
+    this.updateBackground(dt);
+    if (this.phase === 'dead') return;
 
-    // Background scroll.
+    this.updateFlow(time, delta);
+    this.updatePlayer(time);
+    this.updateEnemies(time);
+    this.updateBoss(time);
+    this.updateProjectiles(dt);
+    this.updatePickups(time);
+    this.drawHud(time);
+  }
+
+  private updateBackground(dt: number) {
     this.gridOffset = (this.gridOffset + SCROLL_SPEED * dt) % GRID_SPACING;
-    this.drawGrid();
+    const g = this.grid;
+    g.clear();
+    g.lineStyle(1, NEON.grid, 0.8);
+    for (let x = 0; x <= GAME_WIDTH; x += GRID_SPACING) g.lineBetween(x, 0, x, GAME_HEIGHT);
+    for (let y = this.gridOffset - GRID_SPACING; y <= GAME_HEIGHT; y += GRID_SPACING) g.lineBetween(0, y, GAME_WIDTH, y);
     for (const s of this.stars) {
       s.img.y += s.speed * dt;
       if (s.img.y > GAME_HEIGHT) {
@@ -124,28 +997,145 @@ export class GameScene extends Phaser.Scene {
         s.img.x = Phaser.Math.Between(0, GAME_WIDTH);
       }
     }
+  }
 
-    // Movement.
+  private updateFlow(time: number, delta: number) {
+    if (this.phase === 'waves') {
+      this.stageTime += delta;
+      this.nextSpawn -= delta;
+      if (this.nextSpawn <= 0) {
+        this.spawnWave();
+        this.nextSpawn = Math.max(500, 1700 - this.stage * 160);
+      }
+      if (this.stageTime >= WAVE_DURATION_MS) {
+        this.phase = 'warning';
+        this.banner('WARNING', 'Something big is coming...');
+        this.cameras.main.shake(800, 0.004);
+        this.time.delayedCall(2200, () => {
+          this.phase = 'boss';
+          this.spawnBoss();
+        });
+      }
+    } else if (this.phase === 'clear') {
+      if (this.pickups.countActive() === 0 && !this.merging) {
+        this.phase = 'warning'; // hold until the next stage starts
+        this.time.delayedCall(1200, () => {
+          this.stage += 1;
+          this.stageTime = 0;
+          this.nextSpawn = 1500;
+          this.phase = 'waves';
+          this.banner(`STAGE ${this.stage}`, 'Faster. Meaner. More parts.');
+        });
+      }
+    }
+    void time;
+  }
+
+  private updatePlayer(time: number) {
     const left = this.cursors.left.isDown || this.wasd.A.isDown;
     const right = this.cursors.right.isDown || this.wasd.D.isDown;
     const up = this.cursors.up.isDown || this.wasd.W.isDown;
     const down = this.cursors.down.isDown || this.wasd.S.isDown;
     const v = new Phaser.Math.Vector2((right ? 1 : 0) - (left ? 1 : 0), (down ? 1 : 0) - (up ? 1 : 0));
-    v.normalize().scale(PLAYER_SPEED);
+    v.normalize().scale(this.hull.speed);
     this.player.setVelocity(v.x, v.y);
-    // Bank slightly when strafing.
-    this.player.setRotation(Phaser.Math.Linear(this.player.rotation, v.x / PLAYER_SPEED * 0.25, 0.2));
+    this.player.setRotation(Phaser.Math.Linear(this.player.rotation, (v.x / this.hull.speed) * 0.2, 0.2));
 
-    if (this.fireKey.isDown) this.fire(time);
+    // Blink while invulnerable
+    const blinking = time < this.invulnUntil && time > this.invulnUntil - 2500 && Math.floor(time / 80) % 2 === 0;
+    this.player.setAlpha(blinking ? 0.35 : 1);
 
-    // Recycle bullets that leave the screen.
-    this.bullets.children.each((obj) => {
-      const b = obj as Phaser.Physics.Arcade.Image;
-      if (b.active && b.y < -30) {
-        b.setActive(false).setVisible(false);
-        b.body!.enable = false;
-      }
-      return true;
+    this.partSprites.forEach((p, i) => {
+      if (!p) return;
+      const pos = this.slotWorldPos(i);
+      p.setPosition(pos.x, pos.y).setRotation(this.player.rotation).setAlpha(this.player.alpha);
     });
+    const n = this.drones.length;
+    this.drones.forEach((d, i) => {
+      const a = time / 500 + (i / n) * Math.PI * 2;
+      const r = 70 + Math.floor(i / 6) * 26;
+      d.setPosition(this.player.x + Math.cos(a) * r, this.player.y + Math.sin(a) * r * 0.8);
+      d.setRotation(a);
+    });
+
+    const shielded = time < this.shieldUntil;
+    this.shieldSprite.setVisible(shielded).setPosition(this.player.x, this.player.y);
+    if (shielded) this.shieldSprite.setAlpha(this.shieldUntil - time < 1500 ? 0.4 + 0.4 * Math.sin(time / 60) : 0.9);
+
+    if (this.autoFire || this.fireKey.isDown) {
+      this.fireHull(time);
+      this.fireComponents(time);
+    }
+  }
+
+  private updateProjectiles(dt: number) {
+    for (const o of this.pBullets.getChildren()) {
+      const b = o as Img;
+      if (!b.active) continue;
+      if (b.getData('homing')) {
+        const t = this.nearestTarget(b.x, b.y);
+        if (t) {
+          const desired = Math.atan2(t.x - b.x, -(t.y - b.y));
+          b.rotation = Phaser.Math.Angle.RotateTo(b.rotation, desired, 5 * dt);
+        }
+        const sp = Math.min(900, (b.getData('speed') as number) + 1200 * dt);
+        b.setData('speed', sp);
+        b.setVelocity(Math.sin(b.rotation) * sp, -Math.cos(b.rotation) * sp);
+        if (Math.random() < 0.5) this.sparks.emitParticleAt(b.x, b.y, 1);
+      }
+      if (b.y < -60 || b.y > GAME_HEIGHT + 60 || b.x < -60 || b.x > GAME_WIDTH + 60) this.killBullet(b);
+    }
+    for (const o of this.eBullets.getChildren()) {
+      const b = o as Img;
+      if (b.active && (b.y < -40 || b.y > GAME_HEIGHT + 40 || b.x < -40 || b.x > GAME_WIDTH + 40)) this.killBullet(b);
+    }
+    for (const o of [...this.powerups.getChildren()]) {
+      const u = o as Img;
+      if (u.y > GAME_HEIGHT + 40) u.destroy();
+    }
+  }
+
+  private updatePickups(time: number) {
+    for (const o of this.pickups.getChildren()) {
+      const k = o as Img;
+      if (!k.active) continue;
+      // Parts drift down, then home in on you so you can't miss them.
+      if (time - (k.getData('born') as number) > 900) {
+        this.physics.moveToObject(k, this.player, 380);
+      }
+    }
+  }
+
+  private drawHud(time: number) {
+    const g = this.hud;
+    g.clear();
+    // Hull bar
+    const w = 200;
+    const frac = Phaser.Math.Clamp(this.hp / this.maxHp, 0, 1);
+    g.fillStyle(0x000000, 0.5).fillRect(12, 12, w, 14);
+    g.fillStyle(frac > 0.3 ? NEON.lime : NEON.orange, 0.9).fillRect(12, 12, w * frac, 14);
+    g.lineStyle(1, 0xffffff, 0.6).strokeRect(12, 12, w, 14);
+
+    // Boss bar
+    if (this.boss) {
+      const bw = GAME_WIDTH - 80;
+      const bf = Phaser.Math.Clamp(this.bossHp / this.bossMaxHp, 0, 1);
+      g.fillStyle(0x000000, 0.5).fillRect(40, 84, bw, 10);
+      g.fillStyle(NEON.magenta, 0.9).fillRect(40, 84, bw * bf, 10);
+      g.lineStyle(1, 0xffffff, 0.6).strokeRect(40, 84, bw, 10);
+    }
+
+    this.hudShip.setText(`${this.hull.name}  ${Math.max(0, Math.ceil(this.hp))}/${this.maxHp}`);
+    this.hudScore.setText(`${this.score}`);
+    this.hudStage.setText(this.phase === 'boss' ? `STAGE ${this.stage}  BOSS` : `STAGE ${this.stage}`);
+
+    const buffs: string[] = [];
+    if (time < this.rapidUntil) buffs.push(`RAPID ${Math.ceil((this.rapidUntil - time) / 1000)}`);
+    if (time < this.spreadUntil) buffs.push(`SPREAD ${Math.ceil((this.spreadUntil - time) / 1000)}`);
+    if (time < this.shieldUntil) buffs.push(`SHIELD ${Math.ceil((this.shieldUntil - time) / 1000)}`);
+    if (this.cargo.length) buffs.push(`CARGO ${this.cargo.length}`);
+    this.hudBuffs.setText(buffs.join('  '));
+
+    this.hudFire.setText(`Move: arrows/WASD   Auto-fire ${this.autoFire ? 'ON' : 'OFF'} (F)`);
   }
 }

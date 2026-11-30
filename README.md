@@ -4,10 +4,15 @@ A top-down vertical scrolling shooter where you steal an enemy fighter and bolt 
 
 **Play:** https://shangxin-07.github.io/Merge-Shooter-Game/
 
-## Controls
+## How to play
 
-- Move: arrow keys or WASD
-- Fire: space
+- Move with arrow keys or WASD. Firing is automatic (press F to toggle; hold space when it's off).
+- You start as a tiny **pilot pod**. Shoot an enemy and it gets stunned: fly into it to **steal** it.
+- Small enemies sometimes drop power-ups: **R** rapid fire, **S** spread shot, **O** shield, **B** bomb, **+** repair.
+- After 40 seconds a **boss** shows up. Kill it and it drops 1 to 3 parts.
+- Grab a part and the game pauses for the **merge**: pick a slot on your ship. The same part on the same slot fuses into a higher level.
+- In a ship, stunned enemies can be rammed to **absorb** them for repairs.
+- Lose your ship and you eject as a pod. Your parts wait in cargo and bolt onto the next ship you steal. Lose the pod and it's game over.
 
 ## Develop
 
