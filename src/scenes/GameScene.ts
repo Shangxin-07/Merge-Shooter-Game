@@ -25,11 +25,15 @@ const SCROLL_SPEED = 140;
 const WAVE_DURATION_MS = 40000;
 const ARMOR_HP_PER_LEVEL = 30;
 // Permanent boosts per absorbed plane. No cap. Not balanced.
-const DART_FIRE_MULT = 0.94; // fire interval multiplier per Dart
-const WEAVER_SPEED_PER_ABSORB = 0.06;
-const BRUTE_HP_PER_ABSORB = 10;
-const SCALE_PER_ABSORB = 0.05;
-const MAX_SHIP_SCALE = 3;
+// Each perk has diminishing returns: early absorbs feel big, then it
+// approaches a ceiling. `rate` = how many absorbs to get ~63% of the way.
+const PERKS = {
+  fire: { max: 2.0, rate: 15 }, // up to +200% fire rate (3x)
+  speed: { max: 0.8, rate: 12 }, // up to +80% move speed
+  hull: { max: 300, rate: 25 }, // up to +300 max hull
+  size: { max: 1.5, rate: 40 }, // up to 2.5x ship size
+};
+const soft = (n: number, p: { max: number; rate: number }) => p.max * (1 - Math.exp(-n / p.rate));
 
 class Enemy extends Phaser.Physics.Arcade.Image {
   hull!: HullDef;
@@ -266,7 +270,7 @@ export class GameScene extends Phaser.Scene {
 
   private recalcMaxHp() {
     const old = this.maxHp;
-    const bruteBonus = this.hull.id === 'pod' ? 0 : BRUTE_HP_PER_ABSORB * this.absorbs.brute;
+    const bruteBonus = this.hull.id === 'pod' ? 0 : Math.round(soft(this.absorbs.brute, PERKS.hull));
     this.maxHp = this.hull.hp + ARMOR_HP_PER_LEVEL * this.armorLevels() + bruteBonus;
     if (this.maxHp > old) this.hp += this.maxHp - old;
     this.hp = Math.min(this.hp, this.maxHp);
@@ -311,18 +315,18 @@ export class GameScene extends Phaser.Scene {
   }
 
   private fireMult(time: number) {
-    return (time < this.rapidUntil ? 0.5 : 1) * Math.pow(DART_FIRE_MULT, this.absorbs.dart);
+    return (time < this.rapidUntil ? 0.5 : 1) / (1 + soft(this.absorbs.dart, PERKS.fire));
   }
 
   /** Every absorbed plane makes the ship a bit bigger (and easier to hit). */
   private shipScale() {
     if (this.hull.id === 'pod') return 1;
     const n = this.absorbs.dart + this.absorbs.weaver + this.absorbs.brute;
-    return Math.min(MAX_SHIP_SCALE, 1 + SCALE_PER_ABSORB * n);
+    return 1 + soft(n, PERKS.size);
   }
 
   private moveSpeed() {
-    return this.hull.speed * (1 + WEAVER_SPEED_PER_ABSORB * this.absorbs.weaver);
+    return this.hull.speed * (1 + soft(this.absorbs.weaver, PERKS.speed));
   }
 
   private placeInSlot(i: number, id: ComponentId) {
@@ -1205,9 +1209,9 @@ export class GameScene extends Phaser.Scene {
 
     const a = this.absorbs;
     const perks: string[] = [];
-    if (a.dart) perks.push(`DART x${a.dart} FIRE +${Math.round((1 / Math.pow(DART_FIRE_MULT, a.dart) - 1) * 100)}%`);
-    if (a.weaver) perks.push(`WEAVER x${a.weaver} SPEED +${Math.round(WEAVER_SPEED_PER_ABSORB * a.weaver * 100)}%`);
-    if (a.brute) perks.push(`BRUTE x${a.brute} HULL +${BRUTE_HP_PER_ABSORB * a.brute}`);
+    if (a.dart) perks.push(`DART x${a.dart} FIRE +${Math.round(soft(a.dart, PERKS.fire) * 100)}%`);
+    if (a.weaver) perks.push(`WEAVER x${a.weaver} SPEED +${Math.round(soft(a.weaver, PERKS.speed) * 100)}%`);
+    if (a.brute) perks.push(`BRUTE x${a.brute} HULL +${Math.round(soft(a.brute, PERKS.hull))}`);
     this.hudPerks.setText(perks.join('\n'));
 
     this.hudFire.setText(`Move: arrows/WASD   Auto-fire ${this.autoFire ? 'ON' : 'OFF'} (F)`);
