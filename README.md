@@ -11,8 +11,9 @@ A top-down vertical scrolling shooter where you steal an enemy fighter and bolt 
 - Small enemies sometimes drop power-ups: **R** rapid fire, **S** spread shot, **O** shield, **B** bomb, **+** repair.
 - After 40 seconds a **boss** shows up. Kill it and it drops 1 to 3 parts.
 - Grab a part and the game pauses for the **merge**: pick a slot on your ship. The same part on the same slot fuses into a higher level.
-- In a ship, stunned enemies can be rammed to **absorb** them for repairs.
-- Lose your ship and you eject as a pod. Your parts wait in cargo and bolt onto the next ship you steal. Lose the pod and it's game over.
+- In a ship, ram stunned enemies to **absorb** them: a small repair plus a permanent boost that stacks forever. Dart = fire rate, Weaver = move speed, Brute = max hull.
+- After each boss you get a **refit**: pick up parts and move them between slots. Drop a part on the same kind to fuse them.
+- Lose your ship and you eject as a pod. Your parts wait in cargo and go back on the next ship you steal in exactly the same slots. Lose the pod and it's game over.
 
 ## Develop
 

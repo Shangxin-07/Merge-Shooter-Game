@@ -11,9 +11,11 @@ import {
   POWERUP_IDS,
   POWERUP_NAMES,
   PowerUpId,
+  SLOT_NAMES,
   SlotState,
 } from '../data';
 import type { MergeData } from './MergeScene';
+import type { RefitData } from './RefitScene';
 
 type Img = Phaser.Physics.Arcade.Image;
 type Phase = 'waves' | 'warning' | 'boss' | 'clear' | 'dead';
@@ -22,6 +24,10 @@ const GRID_SPACING = 60;
 const SCROLL_SPEED = 140;
 const WAVE_DURATION_MS = 40000;
 const ARMOR_HP_PER_LEVEL = 30;
+// Permanent boosts per absorbed plane. No cap. Not balanced.
+const DART_FIRE_MULT = 0.94; // fire interval multiplier per Dart
+const WEAVER_SPEED_PER_ABSORB = 0.06;
+const BRUTE_HP_PER_ABSORB = 10;
 
 class Enemy extends Phaser.Physics.Arcade.Image {
   hull!: HullDef;
@@ -43,7 +49,10 @@ export class GameScene extends Phaser.Scene {
   private hp = 0;
   private maxHp = 0;
   private slots: (SlotState | null)[] = [];
-  private cargo: SlotState[] = [];
+  /** Saved part layout (by slot index) while you're a pod. */
+  private cargo: (SlotState | null)[] = [];
+  /** Permanent pilot boosts from absorbed planes. */
+  private absorbs = { dart: 0, weaver: 0, brute: 0 };
   private partSprites: (Phaser.GameObjects.Image | null)[] = [];
   private slotNextFire: number[] = [];
   private drones: Phaser.GameObjects.Image[] = [];
@@ -93,6 +102,7 @@ export class GameScene extends Phaser.Scene {
   private hudScore!: Phaser.GameObjects.Text;
   private hudStage!: Phaser.GameObjects.Text;
   private hudBuffs!: Phaser.GameObjects.Text;
+  private hudPerks!: Phaser.GameObjects.Text;
   private hudFire!: Phaser.GameObjects.Text;
 
   constructor() {
@@ -181,6 +191,7 @@ export class GameScene extends Phaser.Scene {
   private resetState() {
     this.slots = [];
     this.cargo = [];
+    this.absorbs = { dart: 0, weaver: 0, brute: 0 };
     this.partSprites = [];
     this.slotNextFire = [];
     this.drones = [];
@@ -226,6 +237,11 @@ export class GameScene extends Phaser.Scene {
       .setOrigin(1, 0)
       .setDepth(100);
     this.hudBuffs = this.add.text(12, 56, '', { ...mono, fontSize: '14px', color: '#7dff3a' }).setDepth(100);
+    this.hudPerks = this.add
+      .text(GAME_WIDTH - 12, 58, '', { ...mono, fontSize: '12px', color: '#ff2bd6', align: 'right' })
+      .setOrigin(1, 0)
+      .setAlpha(0.85)
+      .setDepth(100);
     this.add
       .text(GAME_WIDTH - 10, GAME_HEIGHT - 10, `v${VERSION}`, mono)
       .setOrigin(1, 1)
@@ -248,7 +264,8 @@ export class GameScene extends Phaser.Scene {
 
   private recalcMaxHp() {
     const old = this.maxHp;
-    this.maxHp = this.hull.hp + ARMOR_HP_PER_LEVEL * this.armorLevels();
+    const bruteBonus = this.hull.id === 'pod' ? 0 : BRUTE_HP_PER_ABSORB * this.absorbs.brute;
+    this.maxHp = this.hull.hp + ARMOR_HP_PER_LEVEL * this.armorLevels() + bruteBonus;
     if (this.maxHp > old) this.hp += this.maxHp - old;
     this.hp = Math.min(this.hp, this.maxHp);
   }
@@ -264,10 +281,9 @@ export class GameScene extends Phaser.Scene {
     this.slotNextFire = this.hull.slots.map(() => 0);
 
     if (!initial && this.hull.slots.length > 0) {
-      // Bolt everything from cargo back on.
-      const cargo = this.cargo;
+      // Bolt everything from cargo back on, in exactly the same slots.
+      this.slots = this.slots.map((_, i) => (this.cargo[i] ? { ...this.cargo[i]! } : null));
       this.cargo = [];
-      for (const c of cargo) this.attach(c.id, c.level);
     }
     this.maxHp = 0;
     this.recalcMaxHp();
@@ -275,16 +291,29 @@ export class GameScene extends Phaser.Scene {
     this.refreshParts();
   }
 
-  /** Auto-place a part: fuse with a match, else first empty slot, else cargo. */
-  private attach(id: ComponentId, level: number) {
-    const same = this.slots.findIndex((s) => s?.id === id);
-    if (same >= 0) {
-      this.slots[same]!.level += level;
+  /** A part grabbed while you're a pod goes into the saved layout: first empty slot, else fuse. */
+  private stashInCargo(id: ComponentId) {
+    while (this.cargo.length < SLOT_NAMES.length) this.cargo.push(null);
+    const empty = this.cargo.findIndex((s) => !s);
+    if (empty >= 0) {
+      this.cargo[empty] = { id, level: 1 };
       return;
     }
-    const empty = this.slots.findIndex((s) => !s);
-    if (empty >= 0) this.slots[empty] = { id, level };
-    else this.cargo.push({ id, level });
+    const same = this.cargo.findIndex((s) => s?.id === id);
+    if (same >= 0) this.cargo[same]!.level += 1;
+    else this.cargo[0] = { id, level: 1 };
+  }
+
+  private cargoCount() {
+    return this.cargo.filter(Boolean).length;
+  }
+
+  private fireMult(time: number) {
+    return (time < this.rapidUntil ? 0.5 : 1) * Math.pow(DART_FIRE_MULT, this.absorbs.dart);
+  }
+
+  private moveSpeed() {
+    return this.hull.speed * (1 + WEAVER_SPEED_PER_ABSORB * this.absorbs.weaver);
   }
 
   private placeInSlot(i: number, id: ComponentId) {
@@ -389,8 +418,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private fireHull(time: number) {
-    const rapid = time < this.rapidUntil ? 0.5 : 1;
-    if (time - this.lastShot < this.hull.fireMs * rapid) return;
+    if (time - this.lastShot < this.hull.fireMs * this.fireMult(time)) return;
     this.lastShot = time;
     const { x, y } = this.player;
     const top = y - this.player.height / 2;
@@ -419,7 +447,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private fireComponents(time: number) {
-    const rapid = time < this.rapidUntil ? 0.5 : 1;
+    const rapid = this.fireMult(time);
     this.slots.forEach((s, i) => {
       if (!s || time < this.slotNextFire[i]) return;
       const p = this.slotWorldPos(i);
@@ -637,10 +665,14 @@ export class GameScene extends Phaser.Scene {
       if (this.hull.id === 'pod') {
         this.steal(e);
       } else {
+        const kind = e.hull.id as 'dart' | 'weaver' | 'brute';
+        this.absorbs[kind] += 1;
+        this.recalcMaxHp();
         const heal = Math.round(this.maxHp * 0.15);
         this.hp = Math.min(this.maxHp, this.hp + heal);
         this.score += e.hull.score * this.stage;
-        this.floatText(e.x, e.y, `ABSORBED +${heal}`, '#ff2bd6');
+        const perk = { dart: '+FIRE RATE', weaver: '+SPEED', brute: '+MAX HULL' }[kind];
+        this.floatText(e.x, e.y, `ABSORBED! ${perk}`, '#ff2bd6', 18);
         this.sparks.explode(20, e.x, e.y);
         e.label?.destroy();
         e.destroy();
@@ -839,7 +871,7 @@ export class GameScene extends Phaser.Scene {
     k.destroy();
 
     if (this.hull.slots.length === 0) {
-      this.cargo.push({ id, level: 1 });
+      this.stashInCargo(id);
       this.floatText(this.player.x, this.player.y - 50, `${COMPONENTS[id].name} stored. Steal a ship!`, '#7dff3a');
       return;
     }
@@ -896,12 +928,13 @@ export class GameScene extends Phaser.Scene {
       return;
     }
     // Eject: parts go to cargo and come back when you steal another ship.
-    for (const s of this.slots) if (s) this.cargo.push({ ...s });
+    this.cargo = this.slots.map((s) => (s ? { ...s } : null));
     this.setHull('pod', true);
     this.invulnUntil = this.time.now + 2500;
     this.floatText(x, y - 40, 'EJECTED! Steal another ship', '#ff8a1f', 20);
-    if (this.cargo.length) {
-      this.floatText(x, y - 10, `${this.cargo.length} part${this.cargo.length > 1 ? 's' : ''} saved in cargo`, '#7dff3a', 14);
+    const saved = this.cargoCount();
+    if (saved) {
+      this.floatText(x, y - 10, `${saved} part${saved > 1 ? 's' : ''} saved in cargo`, '#7dff3a', 14);
     }
   }
 
@@ -1020,12 +1053,33 @@ export class GameScene extends Phaser.Scene {
     } else if (this.phase === 'clear') {
       if (this.pickups.countActive() === 0 && !this.merging) {
         this.phase = 'warning'; // hold until the next stage starts
-        this.time.delayedCall(1200, () => {
+        const nextStage = () => {
           this.stage += 1;
           this.stageTime = 0;
           this.nextSpawn = 1500;
           this.phase = 'waves';
           this.banner(`STAGE ${this.stage}`, 'Faster. Meaner. More parts.');
+        };
+        this.time.delayedCall(900, () => {
+          if (this.hull.slots.length === 0 || this.phase === 'dead') {
+            nextStage();
+            return;
+          }
+          const data: RefitData = {
+            hullTex: this.hull.tex,
+            hullName: this.hull.name,
+            slotOffsets: this.hull.slots,
+            slots: this.slots.map((x) => (x ? { ...x } : null)),
+            onDone: (slots) => {
+              this.slots = slots;
+              this.recalcMaxHp();
+              this.refreshParts();
+              this.invulnUntil = this.time.now + 1500;
+              nextStage();
+            },
+          };
+          this.scene.pause();
+          this.scene.launch('refit', data);
         });
       }
     }
@@ -1038,9 +1092,10 @@ export class GameScene extends Phaser.Scene {
     const up = this.cursors.up.isDown || this.wasd.W.isDown;
     const down = this.cursors.down.isDown || this.wasd.S.isDown;
     const v = new Phaser.Math.Vector2((right ? 1 : 0) - (left ? 1 : 0), (down ? 1 : 0) - (up ? 1 : 0));
-    v.normalize().scale(this.hull.speed);
+    const speed = this.moveSpeed();
+    v.normalize().scale(speed);
     this.player.setVelocity(v.x, v.y);
-    this.player.setRotation(Phaser.Math.Linear(this.player.rotation, (v.x / this.hull.speed) * 0.2, 0.2));
+    this.player.setRotation(Phaser.Math.Linear(this.player.rotation, (v.x / speed) * 0.2, 0.2));
 
     // Blink while invulnerable
     const blinking = time < this.invulnUntil && time > this.invulnUntil - 2500 && Math.floor(time / 80) % 2 === 0;
@@ -1134,8 +1189,15 @@ export class GameScene extends Phaser.Scene {
     if (time < this.rapidUntil) buffs.push(`RAPID ${Math.ceil((this.rapidUntil - time) / 1000)}`);
     if (time < this.spreadUntil) buffs.push(`SPREAD ${Math.ceil((this.spreadUntil - time) / 1000)}`);
     if (time < this.shieldUntil) buffs.push(`SHIELD ${Math.ceil((this.shieldUntil - time) / 1000)}`);
-    if (this.cargo.length) buffs.push(`CARGO ${this.cargo.length}`);
+    if (this.cargoCount()) buffs.push(`CARGO ${this.cargoCount()}`);
     this.hudBuffs.setText(buffs.join('  '));
+
+    const a = this.absorbs;
+    const perks: string[] = [];
+    if (a.dart) perks.push(`DART x${a.dart} FIRE +${Math.round((1 / Math.pow(DART_FIRE_MULT, a.dart) - 1) * 100)}%`);
+    if (a.weaver) perks.push(`WEAVER x${a.weaver} SPEED +${Math.round(WEAVER_SPEED_PER_ABSORB * a.weaver * 100)}%`);
+    if (a.brute) perks.push(`BRUTE x${a.brute} HULL +${BRUTE_HP_PER_ABSORB * a.brute}`);
+    this.hudPerks.setText(perks.join('\n'));
 
     this.hudFire.setText(`Move: arrows/WASD   Auto-fire ${this.autoFire ? 'ON' : 'OFF'} (F)`);
   }

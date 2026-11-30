@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { GAME_HEIGHT, GAME_WIDTH, NEON } from './config';
 import { GameScene } from './scenes/GameScene';
 import { MergeScene } from './scenes/MergeScene';
+import { RefitScene } from './scenes/RefitScene';
 
 const game = new Phaser.Game({
   type: Phaser.AUTO,
@@ -17,7 +18,7 @@ const game = new Phaser.Game({
     default: 'arcade',
     arcade: { debug: false },
   },
-  scene: [GameScene, MergeScene],
+  scene: [GameScene, MergeScene, RefitScene],
 });
 
 // Handy for debugging in the browser console.
