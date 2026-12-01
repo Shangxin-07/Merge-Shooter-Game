@@ -261,6 +261,9 @@ export const COSTS: Record<ComponentId, { tier: Tier; scrap: number }> = {
   tesla: { tier: 'big', scrap: 30 },
 };
 
+/** How many bosses you must beat before a tier's blueprints can drop. */
+export const TIER_UNLOCK_BOSS: Record<Tier, number> = { small: 1, mid: 3, big: 7 };
+
 /** Cost to go from `level - 1` to `level`. */
 export function levelCost(id: ComponentId, level: number) {
   return { scrap: COSTS[id].scrap * level, cores: TIER_CORES[COSTS[id].tier] };

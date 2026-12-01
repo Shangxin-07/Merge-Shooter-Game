@@ -1,6 +1,16 @@
 import Phaser from 'phaser';
 import { GAME_HEIGHT, GAME_WIDTH, NEON } from '../config';
-import { COMPONENTS, COMPONENT_IDS, COSTS, ComponentId, SLOT_NAMES, SlotState, levelCost, refundOf } from '../data';
+import {
+  COMPONENTS,
+  COMPONENT_IDS,
+  COSTS,
+  ComponentId,
+  SLOT_NAMES,
+  SlotState,
+  TIER_UNLOCK_BOSS,
+  levelCost,
+  refundOf,
+} from '../data';
 
 const coreText = (n: number) => (n ? ` + ${n} core${n > 1 ? 's' : ''}` : '');
 
@@ -11,6 +21,8 @@ export interface RefitData {
   slots: (SlotState | null)[];
   scrap: number;
   cores: number;
+  unlocked: ComponentId[];
+  bossesKilled: number;
   onDone: (result: { slots: (SlotState | null)[]; scrap: number; cores: number }) => void;
 }
 
@@ -199,6 +211,11 @@ export class RefitScene extends Phaser.Scene {
         title: `${where}: empty. Build something`,
         actions: ids.map((id) => {
           const c = levelCost(id, 1);
+          if (!this.d.unlocked.includes(id)) {
+            const gate = TIER_UNLOCK_BOSS[COSTS[id].tier];
+            const why = this.d.bossesKilled >= gate ? 'need blueprint' : `opens after boss ${gate}`;
+            return { label: `${COMPONENTS[id].name.padEnd(13)} LOCKED: ${why}`, enabled: false, run: () => {} };
+          }
           const ok = this.scrap >= c.scrap && this.cores >= c.cores;
           return {
             label: `${COMPONENTS[id].name.padEnd(13)} ${String(c.scrap).padStart(3)} scrap${coreText(c.cores)}`,

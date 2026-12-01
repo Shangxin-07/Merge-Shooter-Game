@@ -10,6 +10,7 @@ A top-down vertical scrolling shooter where you steal an enemy fighter and bolt 
 - You start as a tiny **pilot pod**. Shoot an enemy and it gets stunned: fly into it to **steal** it. Six ships to steal: Dart, Weaver, Brute, Lancer (piercing beam), Bomber (flak shells) and Phantom (8-way ring shot).
 - Small enemies sometimes drop power-ups: **R** rapid fire, **S** spread shot, **O** shield, **B** bomb, **+** repair.
 - Parts: Auto Cannon, Side Laser, Missile Pod, Orbit Drone, Armor Plate, Flamethrower, Tesla Coil, Buzzsaw and Reflector.
+- Enemies are immune until they're on screen, and get much tougher every stage (and a bit tougher the bigger your ship is).
 - After 40 seconds a **boss** shows up. There are five, in rotation: The Warden, Hive Queen, Serpent, Twin Prisms and The Maw. After the full rotation they come back as meaner "Mk" versions. Each drops **scrap** and a few rare **cores**.
 - In a ship, ram stunned enemies to **absorb** them: a small repair plus a permanent boost that stacks forever. Dart = fire rate, Weaver = move speed, Brute = max hull, Lancer = damage, Bomber = power-up luck, Phantom = guard (fewer absorbs lost per hit).
 - **Absorbs are your health.** Every hit knocks 10 random absorbs off your ship and it shrinks. Only when you have none left does your hull take damage.
@@ -18,6 +19,7 @@ A top-down vertical scrolling shooter where you steal an enemy fighter and bolt 
   - Mid parts (Missile Pod, Flamethrower, Buzzsaw) cost scrap + 1 core per level.
   - Big parts (Reflector, Tesla Coil) cost scrap + 2 cores per level.
   - Each level costs base scrap x the level number.
+  - You need a **blueprint** to build a part. Bosses drop one random blueprint each (two from the first boss) from the tiers that are open: small after boss 1, mid after boss 3, big after boss 7.
 - Lose your ship and you eject as a pod. Your parts wait in cargo and go back on the next ship you steal in exactly the same slots. Lose the pod and it's game over.
 
 ## Develop

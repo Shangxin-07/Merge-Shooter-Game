@@ -497,6 +497,13 @@ export function makeTextures(scene: Phaser.Scene) {
   badge(scene, 'pick_saw', 'Z', 0xffffff, 44);
   badge(scene, 'pick_reflector', 'R', NEON.yellow, 44);
 
+  // Blueprint: a rolled-up schematic.
+  neon(scene, 'blueprint', 40, 34, NEON.cyan, (g) => {
+    g.strokeRect(6, 5, 28, 24);
+    g.lineBetween(11, 12, 29, 12);
+    g.lineBetween(11, 17, 24, 17);
+    g.lineBetween(11, 22, 27, 22);
+  });
   // Scrap: a hex nut. Core: a glowing crystal.
   neon(scene, 'scrap', 30, 30, NEON.yellow, (g) => {
     g.strokePoints(

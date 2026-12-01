@@ -11,6 +11,9 @@ import {
   POWERUP_NAMES,
   PowerUpId,
   ABSORB_PERK,
+  COMPONENT_IDS,
+  COSTS,
+  TIER_UNLOCK_BOSS,
   SHIP_IDS,
   SLOT_NAMES,
   ShipId,
@@ -50,6 +53,8 @@ const SERPENT_GAP = 7; // frames of trail between segments
 // Absorbs are your health: each hit knocks this many random absorbs off the
 // ship. Only once you have none left does the hull take damage.
 const ABSORBS_LOST_PER_HIT = 10;
+// Enemies above this line (still entering) ignore damage.
+const ENEMY_VULNERABLE_Y = 30;
 const soft = (n: number, p: { max: number; rate: number }) => p.max * (1 - Math.exp(-n / p.rate));
 
 class Enemy extends Phaser.Physics.Arcade.Image {
@@ -84,6 +89,9 @@ export class GameScene extends Phaser.Scene {
   private flakCounter = 0;
   /** Build currency from bosses. Carries over between stages. */
   private scrap = 0;
+  /** Parts you have blueprints for. Tiers open after boss 1, 3 and 7. */
+  private unlocked: ComponentId[] = [];
+  private bossesKilled = 0;
   private cores = 0;
 
   private static noAbsorbs(): Record<ShipId, number> {
@@ -256,6 +264,8 @@ export class GameScene extends Phaser.Scene {
     this.saws = [];
     this.scrap = 0;
     this.cores = 0;
+    this.unlocked = [];
+    this.bossesKilled = 0;
     this.partSprites = [];
     this.slotNextFire = [];
     this.drones = [];
@@ -623,7 +633,7 @@ export class GameScene extends Phaser.Scene {
     const targets: { x: number; y: number; hit: () => void }[] = [];
     for (const o of this.enemies.getChildren()) {
       const e = o as Enemy;
-      if (!e.active || e.stunned) continue;
+      if (!e.active || e.stunned || !this.onScreen(e)) continue;
       if (Phaser.Math.Distance.Between(x, y, e.x, e.y) < range) {
         targets.push({ x: e.x, y: e.y, hit: () => this.damageEnemy(e, (8 + 4 * L) * this.dmgMult()) });
       }
@@ -741,7 +751,10 @@ export class GameScene extends Phaser.Scene {
     this.add.existing(e);
     this.enemies.add(e);
     e.hull = def;
-    const hpScale = 1 + 0.35 * (this.stage - 1);
+    // Enemies get much tougher with stage, and a bit tougher the bigger you are,
+    // so late-game waves survive long enough to actually show up.
+    const st = this.stage - 1;
+    const hpScale = (1 + 0.5 * st + 0.08 * st * st) * (1 + 0.01 * this.totalAbsorbs());
     e.hp = e.maxHp = def.enemyHp * hpScale;
     e.setFlipY(true).setDepth(6);
     e.setBodySize(e.width * 0.7, e.height * 0.7);
@@ -888,7 +901,7 @@ export class GameScene extends Phaser.Scene {
 
   private onBulletHitEnemy(b: Img, e: Enemy) {
     // Stunned ships are untouchable by bullets so you can actually reach them.
-    if (!b.active || !e.active || e.stunned) return;
+    if (!b.active || !e.active || e.stunned || !this.onScreen(e)) return;
     if (b.getData('pierce')) {
       const hits = b.getData('hits') as Set<Phaser.GameObjects.GameObject>;
       if (hits.has(e)) return;
@@ -899,8 +912,13 @@ export class GameScene extends Phaser.Scene {
     this.damageEnemy(e, b.getData('dmg') as number);
   }
 
+  /** Enemies can't be hurt until they've flown onto the screen. */
+  private onScreen(e: Enemy) {
+    return e.y > ENEMY_VULNERABLE_Y;
+  }
+
   private damageEnemy(e: Enemy, dmg: number) {
-    if (e.stunned) return;
+    if (e.stunned || !this.onScreen(e)) return;
     e.hp -= dmg;
     e.setTintFill(0xffffff);
     this.time.delayedCall(40, () => e.active && !e.stunned && e.clearTint());
@@ -1375,10 +1393,26 @@ export class GameScene extends Phaser.Scene {
     };
     for (let i = 0; i < chunks; i++) drop('scrap', 'scrap', Math.round(scrapTotal / chunks));
     for (let i = 0; i < coreDrops; i++) drop('core', 'core', 1);
+
+    // Blueprints: a random recipe from every tier that's open so far.
+    this.bossesKilled += 1;
+    const locked = COMPONENT_IDS.filter(
+      (id) => !this.unlocked.includes(id) && this.bossesKilled >= TIER_UNLOCK_BOSS[COSTS[id].tier],
+    );
+    const bpCount = Math.min(locked.length, this.bossesKilled === 1 ? 2 : 1);
+    for (const id of Phaser.Utils.Array.Shuffle(locked).slice(0, bpCount)) {
+      const k = this.pickups.create(x + Phaser.Math.Between(-60, 60), y, 'blueprint') as Img;
+      k.setData('res', 'blueprint').setData('value', id).setData('born', this.time.now).setDepth(16);
+      k.setVelocity(Phaser.Math.Between(-50, 50), 40);
+      this.tweens.add({ targets: k, angle: 360, repeat: -1, duration: 1500 });
+    }
+
     this.phase = 'clear';
     this.banner(
       `${name} DOWN!`,
-      `+${Math.round(scrapTotal / chunks) * chunks} scrap, +${coreDrops} core${coreDrops > 1 ? 's' : ''}. Build at fit out.`,
+      `+${Math.round(scrapTotal / chunks) * chunks} scrap, +${coreDrops} core${coreDrops > 1 ? 's' : ''}` +
+        (bpCount ? `, ${bpCount} blueprint${bpCount > 1 ? 's' : ''}` : '') +
+        '. Build at fit out.',
     );
   }
 
@@ -1426,10 +1460,14 @@ export class GameScene extends Phaser.Scene {
 
   private collectPickup(k: Img) {
     if (!k.active) return;
-    const kind = k.getData('res') as 'scrap' | 'core';
-    const value = k.getData('value') as number;
+    const kind = k.getData('res') as 'scrap' | 'core' | 'blueprint';
+    const value = k.getData('value');
     k.destroy();
-    if (kind === 'core') {
+    if (kind === 'blueprint') {
+      const id = value as ComponentId;
+      if (!this.unlocked.includes(id)) this.unlocked.push(id);
+      this.floatText(this.player.x, this.player.y - 70, `BLUEPRINT: ${COMPONENTS[id].name.toUpperCase()}`, '#00f0ff', 20);
+    } else if (kind === 'core') {
       this.cores += value;
       this.floatText(this.player.x, this.player.y - 50, '+1 CORE', '#ff2bd6', 18);
     } else {
@@ -1659,6 +1697,8 @@ export class GameScene extends Phaser.Scene {
             slots: this.slots.map((x) => (x ? { ...x } : null)),
             scrap: this.scrap,
             cores: this.cores,
+            unlocked: [...this.unlocked],
+            bossesKilled: this.bossesKilled,
             onDone: ({ slots, scrap, cores }) => {
               this.slots = slots;
               this.scrap = scrap;
