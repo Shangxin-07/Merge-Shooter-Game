@@ -53,6 +53,9 @@ const SERPENT_GAP = 7; // frames of trail between segments
 // Absorbs are your health: each hit knocks this many random absorbs off the
 // ship. Only once you have none left does the hull take damage.
 const ABSORBS_LOST_PER_HIT = 6;
+// Which stack loses an absorb is chosen with weight count^BIAS: 1 = in proportion,
+// 2 = strongly toward the biggest stack (230 Darts vs 9 Bombers: ~0.15% Bomber per loss).
+const MASS_LOSS_BIAS = 2;
 // After losing mass you blink and can't be hit for this long.
 const MASS_HIT_INVULN_MS = 1000;
 /** How long a stunned wreck waits to be absorbed or stolen (was 5500, 1.5x in v0.9.2). */
@@ -1389,7 +1392,11 @@ export class GameScene extends Phaser.Scene {
       );
     }
     this.clearEnemyBullets();
-    for (const o of [...this.enemies.getChildren()]) this.destroyEnemy(o as Enemy, true);
+    // Wrecks stay so you can still absorb or steal them (v0.9.5).
+    for (const o of [...this.enemies.getChildren()]) {
+      const e = o as Enemy;
+      if (!e.stunned) this.destroyEnemy(e, true);
+    }
 
     // Loot: a spray of scrap plus a few rare cores.
     const scrapTotal = 30 + 15 * this.stage;
@@ -1539,11 +1546,13 @@ export class GameScene extends Phaser.Scene {
     let n = Math.max(1, Math.round(ABSORBS_LOST_PER_HIT * (1 - guard)));
     n = Math.min(n, this.totalAbsorbs());
     for (let k = 0; k < n; k++) {
-      let pick = Phaser.Math.Between(1, this.totalAbsorbs());
-      for (const id of SHIP_IDS) {
-        pick -= this.absorbs[id];
-        if (pick <= 0) {
-          this.absorbs[id] -= 1;
+      // Weighted toward your biggest stacks, so rare perks usually survive (but not always).
+      const weights = SHIP_IDS.map((id) => Math.pow(this.absorbs[id], MASS_LOSS_BIAS));
+      let pick = Math.random() * weights.reduce((a, w) => a + w, 0);
+      for (let j = 0; j < SHIP_IDS.length; j++) {
+        pick -= weights[j];
+        if (pick < 0 && this.absorbs[SHIP_IDS[j]] > 0) {
+          this.absorbs[SHIP_IDS[j]] -= 1;
           break;
         }
       }
