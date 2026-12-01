@@ -55,6 +55,8 @@ const SERPENT_GAP = 7; // frames of trail between segments
 const ABSORBS_LOST_PER_HIT = 6;
 // After losing mass you blink and can't be hit for this long.
 const MASS_HIT_INVULN_MS = 1000;
+/** How long a stunned wreck waits to be absorbed or stolen (was 5500, 1.5x in v0.9.2). */
+const WRECK_LIFE_MS = 8250;
 // Enemies above this line (still entering) ignore damage.
 const ENEMY_VULNERABLE_Y = 30;
 const soft = (n: number, p: { max: number; rate: number }) => p.max * (1 - Math.exp(-n / p.rate));
@@ -935,7 +937,7 @@ export class GameScene extends Phaser.Scene {
 
   private stunEnemy(e: Enemy) {
     e.stunned = true;
-    e.stunnedUntil = this.time.now + 5500;
+    e.stunnedUntil = this.time.now + WRECK_LIFE_MS;
     e.clearTint();
     e.setTint(0xffffff);
     e.setVelocity(0, 50);
