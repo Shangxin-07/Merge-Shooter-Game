@@ -78,6 +78,8 @@ class Enemy extends Phaser.Physics.Arcade.Image {
   mode = 0;
   modeUntil = 0;
   label?: Phaser.GameObjects.Text;
+  /** White hit flash lasts until this time. */
+  flashUntil = 0;
 }
 
 export class GameScene extends Phaser.Scene {
@@ -94,6 +96,7 @@ export class GameScene extends Phaser.Scene {
   private saws: Phaser.Physics.Arcade.Image[] = [];
   private sawGroup!: Phaser.Physics.Arcade.Group;
   private zap!: Phaser.GameObjects.Graphics;
+  private zapUntil = 0;
   private flakCounter = 0;
   /** Build currency from bosses. Carries over between stages. */
   private scrap = 0;
@@ -131,6 +134,7 @@ export class GameScene extends Phaser.Scene {
   private bossNextAttack = 0;
   private bossAttackIdx = 0;
   private bossActive = false;
+  private bossFlashUntil = 0;
   private bossGroup!: Phaser.Physics.Arcade.Group;
   private bossParts: Img[] = [];
   private bossKind: BossKind = 'warden';
@@ -425,7 +429,7 @@ export class GameScene extends Phaser.Scene {
       const sw = this.physics.add.image(this.player.x, this.player.y, 'saw').setDepth(12);
       this.sawGroup.add(sw);
       sw.setCircle(14, 3, 3);
-      sw.setData('hitAt', new Map<Phaser.GameObjects.GameObject, number>());
+      sw.setData('hitAt', new WeakMap<Phaser.GameObjects.GameObject, number>());
       this.saws.push(sw);
     }
     while (this.drones.length > droneCount) this.drones.pop()!.destroy();
@@ -677,7 +681,7 @@ export class GameScene extends Phaser.Scene {
     g.strokePoints(pts, false);
     g.lineStyle(2, 0xffffff, 1);
     g.strokePoints(pts, false);
-    this.time.delayedCall(70, () => g.clear());
+    this.zapUntil = this.time.now + 70;
   }
 
   /** Grab nearby enemy bullets and fire them back upward. */
@@ -701,7 +705,7 @@ export class GameScene extends Phaser.Scene {
 
   private sawHit(sw: Img, target: Enemy | Img) {
     if (!sw.visible || !target.active) return;
-    const hitAt = sw.getData('hitAt') as Map<Phaser.GameObjects.GameObject, number>;
+    const hitAt = sw.getData('hitAt') as WeakMap<Phaser.GameObjects.GameObject, number>;
     const now = this.time.now;
     if ((hitAt.get(target) ?? 0) > now) return;
     hitAt.set(target, now + 120);
@@ -832,6 +836,12 @@ export class GameScene extends Phaser.Scene {
         continue;
       }
 
+      if (e.flashUntil && time >= e.flashUntil) {
+        e.flashUntil = 0;
+        if (e.hull.id === 'lancer' && e.mode === 1) e.setTint(0xff2b2b);
+        else e.clearTint();
+      }
+
       const t = (time - e.spawnTime) / 1000;
       switch (e.hull.id) {
         case 'weaver':
@@ -928,8 +938,8 @@ export class GameScene extends Phaser.Scene {
   private damageEnemy(e: Enemy, dmg: number) {
     if (e.stunned || !this.onScreen(e)) return;
     e.hp -= dmg;
-    e.setTintFill(0xffffff);
-    this.time.delayedCall(40, () => e.active && !e.stunned && e.clearTint());
+    if (e.flashUntil === 0) e.setTintFill(0xffffff);
+    e.flashUntil = this.time.now + 40;
     if (e.hp > 0) return;
 
     // When you're a pod, every kill leaves a ship you can steal.
@@ -1106,10 +1116,7 @@ export class GameScene extends Phaser.Scene {
   private damageBoss(dmg: number) {
     if (!this.boss) return;
     this.bossHp -= dmg;
-    for (const p of this.bossParts) p.setAlpha(0.7);
-    this.time.delayedCall(30, () => {
-      for (const p of this.bossParts) if (p.active) p.setAlpha(1);
-    });
+    this.bossFlashUntil = this.time.now + 30;
     if (this.bossHp <= 0) this.killBoss();
   }
 
@@ -1173,6 +1180,8 @@ export class GameScene extends Phaser.Scene {
   private updateBoss(time: number) {
     if (!this.boss) return;
     this.moveBoss(time);
+    const alpha = time < this.bossFlashUntil ? 0.7 : 1;
+    for (const p of this.bossParts) p.setAlpha(alpha);
     if (!this.bossActive || time < this.bossNextAttack) return;
 
     const enraged = this.bossHp < this.bossMaxHp / 2;
@@ -1243,17 +1252,8 @@ export class GameScene extends Phaser.Scene {
           const base = this.angleToPlayer(b.x, b.y);
           for (let i = 0; i < n; i++) {
             const egg = this.enemyShoot(b.x, b.y + 70, base + (i - (n - 1) / 2) * 0.35, 170, true);
-            if (!egg) continue;
-            const id = ++this.eggCounter;
-            egg.setData('egg', id).setScale(1.6);
-            this.time.delayedCall(900 + i * 80, () => {
-              if (!egg.active || egg.getData('egg') !== id) return;
-              const { x, y } = egg;
-              this.killBullet(egg);
-              this.sparks.explode(8, x, y);
-              const shards = Math.round(10 * dens);
-              for (let k = 0; k < shards; k++) this.enemyShoot(x, y, (k / shards) * Math.PI * 2, speed * 0.8);
-            });
+            egg?.setScale(1.6);
+            this.hatch(egg, 900 + i * 80, Math.round(10 * dens), speed * 0.8);
           }
         }
         break;
@@ -1651,9 +1651,13 @@ export class GameScene extends Phaser.Scene {
   update(time: number, delta: number) {
     const dt = delta / 1000;
     this.updateBackground(dt);
+    if (this.zapUntil && time >= this.zapUntil) {
+      this.zapUntil = 0;
+      this.zap.clear();
+    }
     if (this.phase === 'dead') return;
 
-    this.updateFlow(time, delta);
+    this.updateFlow(delta);
     this.updatePlayer(time);
     this.updateEnemies(time);
     this.updateBoss(time);
@@ -1678,7 +1682,7 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  private updateFlow(time: number, delta: number) {
+  private updateFlow(delta: number) {
     if (this.phase === 'waves') {
       this.stageTime += delta;
       this.nextSpawn -= delta;
@@ -1693,6 +1697,7 @@ export class GameScene extends Phaser.Scene {
         this.banner('WARNING', `${next.name}${mk > 0 ? ` MK ${mk + 1}` : ''} approaches\n${next.taunt}`);
         this.cameras.main.shake(800, 0.004);
         this.time.delayedCall(2200, () => {
+          if (this.phase === 'dead') return; // died during the warning
           this.phase = 'boss';
           this.spawnBoss();
         });
@@ -1708,7 +1713,8 @@ export class GameScene extends Phaser.Scene {
           this.banner(`STAGE ${this.stage}`, 'Faster. Meaner. More parts.');
         };
         this.time.delayedCall(900, () => {
-          if (this.hull.slots.length === 0 || this.phase === 'dead') {
+          if (this.phase === 'dead') return;
+          if (this.hull.slots.length === 0) {
             nextStage();
             return;
           }
@@ -1736,7 +1742,6 @@ export class GameScene extends Phaser.Scene {
         });
       }
     }
-    void time;
   }
 
   private updatePlayer(time: number) {
@@ -1796,7 +1801,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private updateProjectiles(dt: number) {
-    for (const o of this.pBullets.flatMap((g) => g.getChildren())) {
+    for (const group of this.pBullets) for (const o of group.getChildren()) {
       const b = o as Img;
       if (!b.active) continue;
       if (b.getData('homing')) {

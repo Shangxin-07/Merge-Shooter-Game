@@ -6,6 +6,7 @@ import {
   COSTS,
   ComponentId,
   HULLS,
+  MAX_LEVEL,
   SHIP_IDS,
   SWAP_MIN_ABSORBS,
   ShipId,
@@ -274,12 +275,13 @@ export class RefitScene extends Phaser.Scene {
     const next = cur.level + 1;
     const up = levelCost(cur.id, next);
     const ref = refundOf(cur);
+    const maxed = cur.level >= (MAX_LEVEL[cur.id] ?? Infinity);
     return {
       title: `${where}: ${COMPONENTS[cur.id].name} Lv${cur.level}`,
       actions: [
         {
-          label: `Upgrade to Lv${next}   ${up.scrap} scrap${coreText(up.cores)}`,
-          enabled: this.scrap >= up.scrap && this.cores >= up.cores,
+          label: maxed ? 'Max level' : `Upgrade to Lv${next}   ${up.scrap} scrap${coreText(up.cores)}`,
+          enabled: !maxed && this.scrap >= up.scrap && this.cores >= up.cores,
           color: '#fff23a',
           run: () => {
             this.scrap -= up.scrap;

@@ -264,6 +264,17 @@ export const COSTS: Record<ComponentId, { tier: Tier; scrap: number }> = {
   tesla: { tier: 'big', scrap: 30 },
 };
 
+/**
+ * Levels past which an upgrade stops doing anything (the effect is capped in
+ * GameScene). Parts not listed keep improving forever.
+ */
+export const MAX_LEVEL: Partial<Record<ComponentId, number>> = {
+  cannon: 8, // 9 barrels
+  missile: 6, // 6 missiles, fastest reload
+  drone: 12, // 12 drones in total
+  saw: 12, // 12 saws in total
+};
+
 /** How many bosses you must beat before a tier's blueprints can drop. */
 export const TIER_UNLOCK_BOSS: Record<Tier, number> = { small: 1, mid: 3, big: 7 };
 
