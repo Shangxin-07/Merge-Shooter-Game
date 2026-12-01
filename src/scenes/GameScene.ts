@@ -1511,6 +1511,18 @@ export class GameScene extends Phaser.Scene {
     return SHIP_IDS.reduce((t, id) => t + this.absorbs[id], 0);
   }
 
+  /** Swap to another ship type at Fit Out. Parts stay in the same slots. */
+  private rebuildHull(id: ShipId) {
+    const frac = this.maxHp > 0 ? this.hp / this.maxHp : 1;
+    const slots = this.slots;
+    this.setHull(id, true);
+    this.slots = slots;
+    this.slotNextFire = this.slots.map(() => 0);
+    this.recalcMaxHp();
+    this.hp = Math.max(1, Math.round(this.maxHp * frac));
+    this.refreshParts();
+  }
+
   /** A hit knocks random absorbs off the ship instead of hurting the hull. */
   private loseMass() {
     const guard = soft(this.absorbs.phantom, PERKS.guard);
@@ -1691,15 +1703,15 @@ export class GameScene extends Phaser.Scene {
             return;
           }
           const data: RefitData = {
-            hullTex: this.hull.tex,
-            hullName: this.hull.name,
-            slotOffsets: this.hull.slots,
+            hullId: this.hull.id as ShipId,
+            absorbs: { ...this.absorbs },
             slots: this.slots.map((x) => (x ? { ...x } : null)),
             scrap: this.scrap,
             cores: this.cores,
             unlocked: [...this.unlocked],
             bossesKilled: this.bossesKilled,
-            onDone: ({ slots, scrap, cores }) => {
+            onDone: ({ slots, scrap, cores, hullId }) => {
+              if (hullId !== this.hull.id) this.rebuildHull(hullId);
               this.slots = slots;
               this.scrap = scrap;
               this.cores = cores;

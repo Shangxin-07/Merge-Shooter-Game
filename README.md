@@ -19,6 +19,7 @@ A top-down vertical scrolling shooter where you steal an enemy fighter and bolt 
   - Mid parts (Missile Pod, Flamethrower, Buzzsaw) cost scrap + 1 core per level.
   - Big parts (Reflector, Tesla Coil) cost scrap + 2 cores per level.
   - Each level costs base scrap x the level number.
+  - **Rebuild your hull** as any ship type you've absorbed at least 10 of (Q/E). It's a requirement, not a cost, and your parts stay in the same slots.
   - You need a **blueprint** to build a part. Bosses drop one random blueprint each (two from the first boss) from the tiers that are open: small after boss 1, mid after boss 3, big after boss 7.
 - Lose your ship and you eject as a pod. Your parts wait in cargo and go back on the next ship you steal in exactly the same slots. Lose the pod and it's game over.
 

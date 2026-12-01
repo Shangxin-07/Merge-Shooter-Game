@@ -5,6 +5,10 @@ import {
   COMPONENT_IDS,
   COSTS,
   ComponentId,
+  HULLS,
+  SHIP_IDS,
+  SWAP_MIN_ABSORBS,
+  ShipId,
   SLOT_NAMES,
   SlotState,
   TIER_UNLOCK_BOSS,
@@ -15,15 +19,14 @@ import {
 const coreText = (n: number) => (n ? ` + ${n} core${n > 1 ? 's' : ''}` : '');
 
 export interface RefitData {
-  hullTex: string;
-  hullName: string;
-  slotOffsets: { x: number; y: number }[];
+  hullId: ShipId;
+  absorbs: Record<ShipId, number>;
   slots: (SlotState | null)[];
   scrap: number;
   cores: number;
   unlocked: ComponentId[];
   bossesKilled: number;
-  onDone: (result: { slots: (SlotState | null)[]; scrap: number; cores: number }) => void;
+  onDone: (result: { slots: (SlotState | null)[]; scrap: number; cores: number; hullId: ShipId }) => void;
 }
 
 interface Action {
@@ -60,6 +63,10 @@ export class RefitScene extends Phaser.Scene {
   private wallet!: Phaser.GameObjects.Text;
   private title!: Phaser.GameObjects.Text;
   private readyAt = 0;
+  private hullId!: ShipId;
+  private hullOptions: ShipId[] = [];
+  private shipImg!: Phaser.GameObjects.Image;
+  private hullLabel!: Phaser.GameObjects.Text;
   private finished = false;
 
   constructor() {
@@ -78,6 +85,9 @@ export class RefitScene extends Phaser.Scene {
     this.slotGfx = [];
     this.rowGfx = [];
     this.finished = false;
+    this.hullId = data.hullId;
+    // You can always keep your current ship, or rebuild as any type you carry enough of.
+    this.hullOptions = SHIP_IDS.filter((id) => id === data.hullId || data.absorbs[id] >= SWAP_MIN_ABSORBS);
   }
 
   create() {
@@ -97,10 +107,29 @@ export class RefitScene extends Phaser.Scene {
         color: '#a89ad8',
       })
       .setOrigin(0.5);
-    this.add.text(CX, 168, this.d.hullName, { fontFamily: 'monospace', fontSize: '16px', color: '#00f0ff' }).setOrigin(0.5);
-    this.add.image(CX, CY, this.d.hullTex).setScale(SCALE).setAlpha(0.85);
+    const canSwap = this.hullOptions.length > 1;
+    this.hullLabel = this.add
+      .text(CX, 162, '', { fontFamily: 'monospace', fontSize: '18px', fontStyle: 'bold', color: '#00f0ff' })
+      .setOrigin(0.5);
+    this.add
+      .text(CX, 184, canSwap ? 'Q/E or click arrows to rebuild as another ship' : `Absorb ${SWAP_MIN_ABSORBS} of a ship type to rebuild as it`, {
+        fontFamily: 'monospace',
+        fontSize: '12px',
+        color: '#a89ad8',
+      })
+      .setOrigin(0.5);
+    if (canSwap) {
+      for (const dir of [-1, 1]) {
+        const arrow = this.add
+          .text(CX + dir * 130, 162, dir < 0 ? '<' : '>', { fontFamily: 'monospace', fontSize: '28px', fontStyle: 'bold', color: '#fff23a' })
+          .setOrigin(0.5)
+          .setInteractive({ useHandCursor: true });
+        arrow.on('pointerdown', () => this.cycleHull(dir));
+      }
+    }
+    this.shipImg = this.add.image(CX, CY, HULLS[this.hullId].tex).setScale(SCALE).setAlpha(0.85);
 
-    this.d.slotOffsets.forEach((off, i) => {
+    HULLS[this.hullId].slots.forEach((off, i) => {
       const box = this.add
         .rectangle(CX + off.x * SCALE, CY + off.y * SCALE, 56, 56, 0x000000, 0.6)
         .setStrokeStyle(2, NEON.grid)
@@ -145,8 +174,24 @@ export class RefitScene extends Phaser.Scene {
       else if (/^[1-9]$/.test(k) && Number(k) <= n) this.selectSlot(Number(k) - 1);
       else if (k === 'enter') this.runAction();
       else if (k === 'x' || k === 'escape') this.finish();
+      else if (k === 'q') this.cycleHull(-1);
+      else if (k === 'e') this.cycleHull(1);
     });
 
+    this.refresh();
+  }
+
+  private cycleHull(dir: number) {
+    if (this.hullOptions.length < 2 || this.time.now < this.readyAt) return;
+    const idx = this.hullOptions.indexOf(this.hullId);
+    this.hullId = this.hullOptions[(idx + dir + this.hullOptions.length) % this.hullOptions.length];
+    const def = HULLS[this.hullId];
+    this.shipImg.setTexture(def.tex);
+    this.boxes.forEach((box, i) => {
+      const off = def.slots[i];
+      box.setPosition(CX + off.x * SCALE, CY + off.y * SCALE);
+    });
+    this.cameras.main.flash(120, 0, 240, 255);
     this.refresh();
   }
 
@@ -288,6 +333,12 @@ export class RefitScene extends Phaser.Scene {
 
   private refresh() {
     this.wallet.setText(`SCRAP ${this.scrap}    CORES ${this.cores}`);
+    const def = HULLS[this.hullId];
+    const have = this.d.absorbs[this.hullId];
+    this.hullLabel.setText(
+      `${def.name.toUpperCase()}` +
+        (this.hullId === this.d.hullId ? '  (current)' : `  (${have} absorbed)`),
+    );
     for (const g of this.slotGfx) g.destroy();
     this.slotGfx = [];
     this.boxes.forEach((box, i) => {
@@ -358,7 +409,7 @@ export class RefitScene extends Phaser.Scene {
   private finish() {
     if (this.finished || this.time.now < this.readyAt) return;
     this.finished = true;
-    this.d.onDone({ slots: this.slots, scrap: this.scrap, cores: this.cores });
+    this.d.onDone({ slots: this.slots, scrap: this.scrap, cores: this.cores, hullId: this.hullId });
     this.scene.stop();
     this.scene.resume('game');
   }

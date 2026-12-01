@@ -144,6 +144,9 @@ export const HULLS: Record<HullId, HullDef> = {
   },
 };
 
+/** Absorbs of a ship type you need to carry to rebuild your hull as that type at Fit Out. */
+export const SWAP_MIN_ABSORBS = 10;
+
 /** What absorbing each ship type permanently improves. */
 export const ABSORB_PERK: Record<ShipId, string> = {
   dart: '+FIRE RATE',
