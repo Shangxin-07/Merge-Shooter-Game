@@ -57,6 +57,10 @@ const ABSORBS_LOST_PER_HIT = 6;
 const MASS_HIT_INVULN_MS = 1000;
 /** How long a stunned wreck waits to be absorbed or stolen (was 5500, 1.5x in v0.9.2). */
 const WRECK_LIFE_MS = 8250;
+/** Chance a kill leaves an absorbable wreck: 30% base, up to +40% while you hold few absorbs (v0.9.3). */
+const WRECK_BASE_CHANCE = 0.3;
+const WRECK_RAMP_BONUS = 0.4;
+const WRECK_RAMP_ABSORBS = 30;
 // Enemies above this line (still entering) ignore damage.
 const ENEMY_VULNERABLE_Y = 30;
 const soft = (n: number, p: { max: number; rate: number }) => p.max * (1 - Math.exp(-n / p.rate));
@@ -930,7 +934,9 @@ export class GameScene extends Phaser.Scene {
 
     // When you're a pod, every kill leaves a ship you can steal.
     // In a ship, some still get stunned so you can absorb them for repairs.
-    const stunChance = this.hull.id === 'pod' ? 1 : 0.3;
+    // Early on (little mass) far more wrecks are left to absorb, tapering to the base rate.
+    const ramp = Math.max(0, 1 - this.totalAbsorbs() / WRECK_RAMP_ABSORBS);
+    const stunChance = this.hull.id === 'pod' ? 1 : WRECK_BASE_CHANCE + WRECK_RAMP_BONUS * ramp;
     if (Math.random() < stunChance) this.stunEnemy(e);
     else this.destroyEnemy(e, true);
   }
