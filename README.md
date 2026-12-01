@@ -13,7 +13,7 @@ A top-down vertical scrolling shooter where you steal an enemy fighter and bolt 
 - Enemies are immune until they're on screen, and get much tougher every stage (and a bit tougher the bigger your ship is).
 - After 40 seconds a **boss** shows up. There are five, in rotation: The Warden, Hive Queen, Serpent, Twin Prisms and The Maw. After the full rotation they come back as meaner "Mk" versions. Each drops **scrap** and a few rare **cores**.
 - In a ship, ram stunned enemies to **absorb** them: a small repair plus a permanent boost that stacks forever. Dart = fire rate, Weaver = move speed, Brute = max hull, Lancer = damage, Bomber = power-up luck, Phantom = guard (fewer absorbs lost per hit).
-- **Absorbs are your health.** Every hit knocks 10 random absorbs off your ship and it shrinks. Only when you have none left does your hull take damage.
+- **Absorbs are your health.** Every hit knocks 6 random absorbs off your ship and it shrinks, then you blink invulnerable for 1 second. Only when you have none left does your hull take damage.
 - After each boss you get a **fit out**: spend scrap and cores to build parts in your ship's slots, upgrade them, move them around, or scrap them for a full refund. Unspent scrap and cores carry over.
   - Small parts (Auto Cannon, Armor Plate, Side Laser, Orbit Drone) cost scrap only.
   - Mid parts (Missile Pod, Flamethrower, Buzzsaw) cost scrap + 1 core per level.

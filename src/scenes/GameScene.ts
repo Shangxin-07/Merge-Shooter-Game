@@ -52,7 +52,9 @@ const BOSSES: Record<BossKind, { name: string; taunt: string; hpMult: number; at
 const SERPENT_GAP = 7; // frames of trail between segments
 // Absorbs are your health: each hit knocks this many random absorbs off the
 // ship. Only once you have none left does the hull take damage.
-const ABSORBS_LOST_PER_HIT = 10;
+const ABSORBS_LOST_PER_HIT = 6;
+// After losing mass you blink and can't be hit for this long.
+const MASS_HIT_INVULN_MS = 1000;
 // Enemies above this line (still entering) ignore damage.
 const ENEMY_VULNERABLE_Y = 30;
 const soft = (n: number, p: { max: number; rate: number }) => p.max * (1 - Math.exp(-n / p.rate));
@@ -1495,7 +1497,7 @@ export class GameScene extends Phaser.Scene {
     if (this.phase === 'dead' || now < this.invulnUntil || now < this.shieldUntil) return;
     if (this.hull.id !== 'pod' && this.totalAbsorbs() > 0) {
       this.loseMass();
-      this.invulnUntil = now + 250;
+      this.invulnUntil = now + MASS_HIT_INVULN_MS;
       this.cameras.main.shake(100, 0.005);
       return;
     }
