@@ -151,7 +151,7 @@ export const ABSORB_PERK: Record<ShipId, string> = {
   brute: '+MAX HULL',
   lancer: '+DAMAGE',
   bomber: '+LUCK',
-  phantom: '+REGEN',
+  phantom: '+GUARD',
 };
 
 export type ComponentId =

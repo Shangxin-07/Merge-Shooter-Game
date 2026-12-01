@@ -12,7 +12,8 @@ A top-down vertical scrolling shooter where you steal an enemy fighter and bolt 
 - Parts: Auto Cannon, Side Laser, Missile Pod, Orbit Drone, Armor Plate, Flamethrower, Tesla Coil, Buzzsaw and Reflector.
 - After 40 seconds a **boss** shows up. There are five, in rotation: The Warden, Hive Queen, Serpent, Twin Prisms and The Maw. After the full rotation they come back as meaner "Mk" versions. Each drops 1 to 3 parts.
 - Grab a part and the game pauses for the **merge**: pick a slot on your ship. The same part on the same slot fuses into a higher level.
-- In a ship, ram stunned enemies to **absorb** them: a small repair plus a permanent boost that stacks forever. Dart = fire rate, Weaver = move speed, Brute = max hull, Lancer = damage, Bomber = power-up luck, Phantom = hull regen.
+- In a ship, ram stunned enemies to **absorb** them: a small repair plus a permanent boost that stacks forever. Dart = fire rate, Weaver = move speed, Brute = max hull, Lancer = damage, Bomber = power-up luck, Phantom = guard (fewer absorbs lost per hit).
+- **Absorbs are your health.** Every hit knocks 10 random absorbs off your ship and it shrinks. Only when you have none left does your hull take damage.
 - After each boss you get a **refit**: pick up parts and move them between slots. Drop a part on the same kind to fuse them.
 - Lose your ship and you eject as a pod. Your parts wait in cargo and go back on the next ship you steal in exactly the same slots. Lose the pod and it's game over.
 

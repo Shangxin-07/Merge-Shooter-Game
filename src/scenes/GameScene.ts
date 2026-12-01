@@ -37,7 +37,7 @@ const PERKS = {
   size: { max: 1.5, rate: 40 }, // up to 2.5x ship size
   damage: { max: 1.5, rate: 15 }, // up to +150% damage
   luck: { max: 0.25, rate: 12 }, // up to +25% power-up drop chance
-  regen: { max: 6, rate: 15 }, // up to 6 hull per second
+  guard: { max: 0.7, rate: 15 }, // up to 70% fewer absorbs lost per hit
 };
 type BossKind = 'warden' | 'hive' | 'serpent' | 'twins' | 'maw';
 const BOSS_ORDER: BossKind[] = ['warden', 'hive', 'serpent', 'twins', 'maw'];
@@ -49,6 +49,9 @@ const BOSSES: Record<BossKind, { name: string; taunt: string; hpMult: number; at
   maw: { name: 'THE MAW', taunt: "Don't get eaten.", hpMult: 1.3, attackMs: 2600, homeY: 175 },
 };
 const SERPENT_GAP = 7; // frames of trail between segments
+// Absorbs are your health: each hit knocks this many random absorbs off the
+// ship. Only once you have none left does the hull take damage.
+const ABSORBS_LOST_PER_HIT = 10;
 const soft = (n: number, p: { max: number; rate: number }) => p.max * (1 - Math.exp(-n / p.rate));
 
 class Enemy extends Phaser.Physics.Arcade.Image {
@@ -1484,12 +1487,51 @@ export class GameScene extends Phaser.Scene {
   private damagePlayer(dmg: number) {
     const now = this.time.now;
     if (this.phase === 'dead' || now < this.invulnUntil || now < this.shieldUntil) return;
+    if (this.hull.id !== 'pod' && this.totalAbsorbs() > 0) {
+      this.loseMass();
+      this.invulnUntil = now + 250;
+      this.cameras.main.shake(100, 0.005);
+      return;
+    }
     this.hp -= dmg;
     this.invulnUntil = now + (this.hull.id === 'pod' ? 450 : 250);
     this.cameras.main.shake(120, 0.006);
     this.player.setTintFill(0xff2b2b);
     this.time.delayedCall(80, () => this.player.clearTint());
     if (this.hp <= 0) this.onShipDestroyed();
+  }
+
+  private totalAbsorbs() {
+    return SHIP_IDS.reduce((t, id) => t + this.absorbs[id], 0);
+  }
+
+  /** A hit knocks random absorbs off the ship instead of hurting the hull. */
+  private loseMass() {
+    const guard = soft(this.absorbs.phantom, PERKS.guard);
+    let n = Math.max(1, Math.round(ABSORBS_LOST_PER_HIT * (1 - guard)));
+    n = Math.min(n, this.totalAbsorbs());
+    for (let k = 0; k < n; k++) {
+      let pick = Phaser.Math.Between(1, this.totalAbsorbs());
+      for (const id of SHIP_IDS) {
+        pick -= this.absorbs[id];
+        if (pick <= 0) {
+          this.absorbs[id] -= 1;
+          break;
+        }
+      }
+    }
+    this.recalcMaxHp();
+    this.refreshParts();
+    const { x, y } = this.player;
+    // Chunks of ship flying off
+    for (let i = 0; i < Math.min(n, 12); i++) {
+      const a = Math.random() * Math.PI * 2;
+      this.sparks.explode(3, x + Math.cos(a) * 20, y + Math.sin(a) * 20);
+    }
+    this.player.setTintFill(0xff8a1f);
+    this.time.delayedCall(80, () => this.player.clearTint());
+    const left = this.totalAbsorbs();
+    this.floatText(x, y - 40, left > 0 ? `-${n} MASS` : 'NO MASS LEFT!', left > 0 ? '#ff8a1f' : '#ff2b2b', left > 0 ? 16 : 20);
   }
 
   private onShipDestroyed() {
@@ -1708,10 +1750,6 @@ export class GameScene extends Phaser.Scene {
       sw.setVisible(this.player.visible);
     });
 
-    // Phantom regen perk (ships only).
-    if (this.hull.id !== 'pod' && this.absorbs.phantom > 0) {
-      this.hp = Math.min(this.maxHp, this.hp + soft(this.absorbs.phantom, PERKS.regen) * (this.game.loop.delta / 1000));
-    }
 
     const shielded = time < this.shieldUntil;
     this.shieldSprite.setVisible(shielded).setPosition(this.player.x, this.player.y);
@@ -1791,7 +1829,10 @@ export class GameScene extends Phaser.Scene {
     }
 
     if (!this.boss) this.hudBoss.setVisible(false);
-    this.hudShip.setText(`${this.hull.name}  ${Math.max(0, Math.ceil(this.hp))}/${this.maxHp}`);
+    const mass = this.hull.id === 'pod' ? 0 : this.totalAbsorbs();
+    this.hudShip.setText(
+      `${this.hull.name}  ${Math.max(0, Math.ceil(this.hp))}/${this.maxHp}` + (mass > 0 ? `   MASS ${mass}` : ''),
+    );
     this.hudScore.setText(`${this.score}`);
     this.hudStage.setText(this.phase === 'boss' ? `STAGE ${this.stage}  BOSS` : `STAGE ${this.stage}`);
 
@@ -1809,7 +1850,7 @@ export class GameScene extends Phaser.Scene {
     if (a.brute) perks.push(`BRUTE x${a.brute} HULL +${Math.round(soft(a.brute, PERKS.hull))}`);
     if (a.lancer) perks.push(`LANCER x${a.lancer} DMG +${Math.round(soft(a.lancer, PERKS.damage) * 100)}%`);
     if (a.bomber) perks.push(`BOMBER x${a.bomber} LUCK +${Math.round(soft(a.bomber, PERKS.luck) * 100)}%`);
-    if (a.phantom) perks.push(`PHANTOM x${a.phantom} REGEN ${soft(a.phantom, PERKS.regen).toFixed(1)}/s`);
+    if (a.phantom) perks.push(`PHANTOM x${a.phantom} GUARD -${Math.round(soft(a.phantom, PERKS.guard) * 100)}% LOSS`);
     this.hudPerks.setText(perks.join('\n'));
 
     this.hudFire.setText(`Move: arrows/WASD   Auto-fire ${this.autoFire ? 'ON' : 'OFF'} (F)`);
