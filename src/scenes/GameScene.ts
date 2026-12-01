@@ -3,7 +3,6 @@ import { GAME_HEIGHT, GAME_WIDTH, NEON, VERSION } from '../config';
 import { makeTextures } from '../textures';
 import {
   COMPONENTS,
-  COMPONENT_IDS,
   ComponentId,
   HULLS,
   HullDef,
@@ -17,7 +16,6 @@ import {
   ShipId,
   SlotState,
 } from '../data';
-import type { MergeData } from './MergeScene';
 import type { RefitData } from './RefitScene';
 
 type Img = Phaser.Physics.Arcade.Image;
@@ -84,6 +82,9 @@ export class GameScene extends Phaser.Scene {
   private sawGroup!: Phaser.Physics.Arcade.Group;
   private zap!: Phaser.GameObjects.Graphics;
   private flakCounter = 0;
+  /** Build currency from bosses. Carries over between stages. */
+  private scrap = 0;
+  private cores = 0;
 
   private static noAbsorbs(): Record<ShipId, number> {
     return Object.fromEntries(SHIP_IDS.map((id) => [id, 0])) as Record<ShipId, number>;
@@ -130,7 +131,6 @@ export class GameScene extends Phaser.Scene {
   private stageTime = 0;
   private nextSpawn = 0;
   private score = 0;
-  private merging = false;
 
   // Input
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
@@ -254,6 +254,8 @@ export class GameScene extends Phaser.Scene {
     this.cargo = [];
     this.absorbs = GameScene.noAbsorbs();
     this.saws = [];
+    this.scrap = 0;
+    this.cores = 0;
     this.partSprites = [];
     this.slotNextFire = [];
     this.drones = [];
@@ -267,7 +269,6 @@ export class GameScene extends Phaser.Scene {
     this.stageTime = 0;
     this.nextSpawn = 1500;
     this.score = 0;
-    this.merging = false;
     this.invulnUntil = 0;
     this.rapidUntil = 0;
     this.spreadUntil = 0;
@@ -359,19 +360,6 @@ export class GameScene extends Phaser.Scene {
     this.refreshParts();
   }
 
-  /** A part grabbed while you're a pod goes into the saved layout: first empty slot, else fuse. */
-  private stashInCargo(id: ComponentId) {
-    while (this.cargo.length < SLOT_NAMES.length) this.cargo.push(null);
-    const empty = this.cargo.findIndex((s) => !s);
-    if (empty >= 0) {
-      this.cargo[empty] = { id, level: 1 };
-      return;
-    }
-    const same = this.cargo.findIndex((s) => s?.id === id);
-    if (same >= 0) this.cargo[same]!.level += 1;
-    else this.cargo[0] = { id, level: 1 };
-  }
-
   private cargoCount() {
     return this.cargo.filter(Boolean).length;
   }
@@ -391,19 +379,6 @@ export class GameScene extends Phaser.Scene {
     // The pod ignores the speed perk so you can still line up a steal.
     if (this.hull.id === 'pod') return this.hull.speed;
     return this.hull.speed * (1 + soft(this.absorbs.weaver, PERKS.speed));
-  }
-
-  private placeInSlot(i: number, id: ComponentId) {
-    const cur = this.slots[i];
-    if (cur && cur.id === id) {
-      cur.level += 1;
-      this.floatText(this.player.x, this.player.y - 60, `FUSED! ${COMPONENTS[id].name} Lv${cur.level}`, '#fff23a');
-    } else {
-      this.slots[i] = { id, level: 1 };
-      this.floatText(this.player.x, this.player.y - 60, `${COMPONENTS[id].name} attached!`, '#7dff3a');
-    }
-    this.recalcMaxHp();
-    this.refreshParts();
   }
 
   private refreshParts() {
@@ -1388,16 +1363,23 @@ export class GameScene extends Phaser.Scene {
     this.clearEnemyBullets();
     for (const o of [...this.enemies.getChildren()]) this.destroyEnemy(o as Enemy, true);
 
-    const drops = Phaser.Math.Between(1, 3);
-    for (let i = 0; i < drops; i++) {
-      const id = Phaser.Utils.Array.GetRandom(COMPONENT_IDS);
-      const k = this.pickups.create(x + (i - (drops - 1) / 2) * 70, y, COMPONENTS[id].pick) as Img;
-      k.setData('comp', id).setData('born', this.time.now).setDepth(15);
-      k.setVelocity(0, 60);
-      this.tweens.add({ targets: k, scale: 1.2, yoyo: true, repeat: -1, duration: 400 });
-    }
+    // Loot: a spray of scrap plus a few rare cores.
+    const scrapTotal = 30 + 15 * this.stage;
+    const chunks = 6;
+    const coreDrops = Phaser.Math.Between(1, 2) + this.bossCycle();
+    const drop = (tex: string, kind: 'scrap' | 'core', value: number) => {
+      const k = this.pickups.create(x + Phaser.Math.Between(-90, 90), y + Phaser.Math.Between(-40, 40), tex) as Img;
+      k.setData('res', kind).setData('value', value).setData('born', this.time.now).setDepth(15);
+      k.setVelocity(Phaser.Math.Between(-80, 80), Phaser.Math.Between(-60, 90));
+      this.tweens.add({ targets: k, scale: kind === 'core' ? 1.4 : 1.2, yoyo: true, repeat: -1, duration: 350 });
+    };
+    for (let i = 0; i < chunks; i++) drop('scrap', 'scrap', Math.round(scrapTotal / chunks));
+    for (let i = 0; i < coreDrops; i++) drop('core', 'core', 1);
     this.phase = 'clear';
-    this.banner(`${name} DOWN!`, `It dropped ${drops} part${drops > 1 ? 's' : ''}. Grab them!`);
+    this.banner(
+      `${name} DOWN!`,
+      `+${Math.round(scrapTotal / chunks) * chunks} scrap, +${coreDrops} core${coreDrops > 1 ? 's' : ''}. Build at fit out.`,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -1443,31 +1425,17 @@ export class GameScene extends Phaser.Scene {
   }
 
   private collectPickup(k: Img) {
-    if (!k.active || this.merging) return;
-    const id = k.getData('comp') as ComponentId;
+    if (!k.active) return;
+    const kind = k.getData('res') as 'scrap' | 'core';
+    const value = k.getData('value') as number;
     k.destroy();
-
-    if (this.hull.slots.length === 0) {
-      this.stashInCargo(id);
-      this.floatText(this.player.x, this.player.y - 50, `${COMPONENTS[id].name} stored. Steal a ship!`, '#7dff3a');
-      return;
+    if (kind === 'core') {
+      this.cores += value;
+      this.floatText(this.player.x, this.player.y - 50, '+1 CORE', '#ff2bd6', 18);
+    } else {
+      this.scrap += value;
+      this.floatText(this.player.x, this.player.y - 50, `+${value} SCRAP`, '#fff23a');
     }
-
-    this.merging = true;
-    const data: MergeData = {
-      hullTex: this.hull.tex,
-      hullName: this.hull.name,
-      slotOffsets: this.hull.slots,
-      slots: this.slots.map((s) => (s ? { ...s } : null)),
-      compId: id,
-      onDone: (i) => {
-        this.placeInSlot(i, id);
-        this.merging = false;
-        this.invulnUntil = this.time.now + 800;
-      },
-    };
-    this.scene.pause();
-    this.scene.launch('merge', data);
   }
 
   private clearEnemyBullets() {
@@ -1670,7 +1638,7 @@ export class GameScene extends Phaser.Scene {
         });
       }
     } else if (this.phase === 'clear') {
-      if (this.pickups.countActive() === 0 && !this.merging) {
+      if (this.pickups.countActive() === 0) {
         this.phase = 'warning'; // hold until the next stage starts
         const nextStage = () => {
           this.stage += 1;
@@ -1689,8 +1657,12 @@ export class GameScene extends Phaser.Scene {
             hullName: this.hull.name,
             slotOffsets: this.hull.slots,
             slots: this.slots.map((x) => (x ? { ...x } : null)),
-            onDone: (slots) => {
+            scrap: this.scrap,
+            cores: this.cores,
+            onDone: ({ slots, scrap, cores }) => {
               this.slots = slots;
+              this.scrap = scrap;
+              this.cores = cores;
               this.recalcMaxHp();
               this.refreshParts();
               this.invulnUntil = this.time.now + 1500;
@@ -1841,6 +1813,7 @@ export class GameScene extends Phaser.Scene {
     if (time < this.spreadUntil) buffs.push(`SPREAD ${Math.ceil((this.spreadUntil - time) / 1000)}`);
     if (time < this.shieldUntil) buffs.push(`SHIELD ${Math.ceil((this.shieldUntil - time) / 1000)}`);
     if (this.cargoCount()) buffs.push(`CARGO ${this.cargoCount()}`);
+    buffs.push(`SCRAP ${this.scrap}  CORES ${this.cores}`);
     this.hudBuffs.setText(buffs.join('  '));
 
     const a = this.absorbs;

@@ -497,6 +497,28 @@ export function makeTextures(scene: Phaser.Scene) {
   badge(scene, 'pick_saw', 'Z', 0xffffff, 44);
   badge(scene, 'pick_reflector', 'R', NEON.yellow, 44);
 
+  // Scrap: a hex nut. Core: a glowing crystal.
+  neon(scene, 'scrap', 30, 30, NEON.yellow, (g) => {
+    g.strokePoints(
+      Array.from({ length: 6 }, (_, i) => ({ x: 15 + 11 * Math.cos((Math.PI / 3) * i), y: 15 + 11 * Math.sin((Math.PI / 3) * i) })),
+      true,
+    );
+    g.strokeCircle(15, 15, 4);
+  });
+  neon(
+    scene,
+    'core',
+    34,
+    40,
+    NEON.magenta,
+    poly([
+      { x: 17, y: 3 },
+      { x: 29, y: 15 },
+      { x: 17, y: 37 },
+      { x: 5, y: 15 },
+    ]),
+  );
+
   // --- Misc ----------------------------------------------------------------
   if (!scene.textures.exists('spark')) {
     const s = scene.add.graphics();

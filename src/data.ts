@@ -241,6 +241,43 @@ export const COMPONENTS: Record<ComponentId, ComponentDef> = {
 
 export const COMPONENT_IDS = Object.keys(COMPONENTS) as ComponentId[];
 
+/**
+ * Build costs, by tier. Every level (including building it at Lv1) costs
+ * `scrap x level` plus a fixed number of cores:
+ *   small = scrap only, mid = 1 core per level, big = 2 cores per level.
+ * Scrapping a part in the workshop refunds everything that went into it.
+ */
+export type Tier = 'small' | 'mid' | 'big';
+export const TIER_CORES: Record<Tier, number> = { small: 0, mid: 1, big: 2 };
+export const COSTS: Record<ComponentId, { tier: Tier; scrap: number }> = {
+  cannon: { tier: 'small', scrap: 10 },
+  armor: { tier: 'small', scrap: 10 },
+  laser: { tier: 'small', scrap: 15 },
+  drone: { tier: 'small', scrap: 15 },
+  missile: { tier: 'mid', scrap: 20 },
+  flame: { tier: 'mid', scrap: 20 },
+  saw: { tier: 'mid', scrap: 25 },
+  reflector: { tier: 'big', scrap: 25 },
+  tesla: { tier: 'big', scrap: 30 },
+};
+
+/** Cost to go from `level - 1` to `level`. */
+export function levelCost(id: ComponentId, level: number) {
+  return { scrap: COSTS[id].scrap * level, cores: TIER_CORES[COSTS[id].tier] };
+}
+
+/** Everything that went into a part at this level (what scrapping refunds). */
+export function refundOf(slot: SlotState) {
+  let scrap = 0;
+  let cores = 0;
+  for (let l = 1; l <= slot.level; l++) {
+    const c = levelCost(slot.id, l);
+    scrap += c.scrap;
+    cores += c.cores;
+  }
+  return { scrap, cores };
+}
+
 export interface SlotState {
   id: ComponentId;
   level: number;
